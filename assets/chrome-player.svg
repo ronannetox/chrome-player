@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="256" height="256" role="img" aria-label="Ícone de Player de Vídeo">
+  <defs>
+    
+    <clipPath id="circle-clip">
+      <circle cx="50" cy="50" r="46" />
+    </clipPath>
+  </defs>
+
+  
+  <g clip-path="url(#circle-clip)">
+    
+    <circle cx="50" cy="50" r="46" fill="#34A853" />
+    
+    
+    <path d="M50,50 L30.95,61 L0.95,9.04 L0,0 L100,0 L100,28 L50,28 Z" fill="#EA4335" />
+    
+    
+    <path d="M50,50 L50,28 L100,28 L100,100 L39.05,112.96 L69.05,61 Z" fill="#FBBC05" />
+  </g>
+
+  
+  <circle cx="50" cy="50" r="24" fill="#FFFFFF" />
+
+  
+  <polygon points="43,38 43,62 63,50" fill="#4285F4" stroke="#4285F4" stroke-width="4" stroke-linejoin="round" />
+</svg>
