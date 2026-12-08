@@ -11,6 +11,7 @@
     user-select: none;
   }
   video { width: 100%; height: 100%; object-fit: contain; outline: none; display: block; }
+  video::-webkit-media-controls-overflow-button { display: none !important; }
   video::cue {
     color: #fff;
     background: transparent;
@@ -25,6 +26,26 @@
       1px -1px 0 #000,
       -1px 1px 0 #000;
   }
+  #subtitle-overlay {
+    position: fixed; left: 50%; bottom: 64px; z-index: 25;
+    transform: translateX(-50%);
+    max-width: 84vw; padding: 0 16px;
+    text-align: center; pointer-events: none;
+    color: #fff;
+    font-family: "Segoe UI", Roboto, Arial, sans-serif;
+    font-size: clamp(17px, 2.35vw, 32px);
+    font-weight: 500;
+    line-height: 1.35;
+    white-space: pre-line;
+    text-shadow:
+      0 2px 5px rgba(0, 0, 0, 0.96),
+      0 0 4px #000,
+      1.5px 1.5px 0 #000,
+      -1.5px -1.5px 0 #000,
+      1.5px -1.5px 0 #000,
+      -1.5px 1.5px 0 #000;
+  }
+  #subtitle-overlay:empty { display: none; }
   #audio-title {
     display: __AUDIO_DISPLAY__;
     position: fixed; inset: 0; align-items: center; justify-content: center;
@@ -169,12 +190,7 @@
     border: 1px solid rgba(77, 163, 255, 0.35);
     font: 600 11px/1 sans-serif; letter-spacing: 0.03em;
   }
-  #speed-btn {
-    height: 28px; padding: 0 8px; border-radius: 6px; border: none;
-    background: rgba(255, 255, 255, 0.1); color: #e6e6ea;
-    font: 600 12px/1 sans-serif; cursor: pointer;
-  }
-  #speed-btn:hover { background: rgba(255, 255, 255, 0.2); }
+  #speed-menu { min-width: 170px; }
 
   #resume-banner {
     position: fixed; top: 16px; left: 50%; z-index: 45;
@@ -229,6 +245,7 @@
   <video id="v" __VIDEO_ATTRS__></video>
   <audio id="alt-audio" preload="auto"></audio>
   <div id="audio-title">__TITLE__</div>
+  <div id="subtitle-overlay"></div>
   <div id="osd"></div>
 
   <div id="resume-banner" role="dialog" aria-label="Continuar reprodução">
@@ -267,6 +284,17 @@
       </button>
       <div class="popover" id="sub-menu"></div>
     </div>
+
+    <div class="ctrl-sep" id="toolbar-sep-speed"></div>
+
+    <div class="ctrl-group" id="speed-group">
+      <button class="ctrl-btn" id="speed-top-btn" title="Velocidade de reprodução (atalhos: [ e ])">
+        <svg class="ctrl-icon" viewBox="0 0 24 24"><path d="M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z"/></svg>
+        <span id="speed-top-label">1x</span>
+        <svg class="caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>
+      </button>
+      <div class="popover" id="speed-menu"></div>
+    </div>
   </div>
 
   <div id="bottom-bar">
@@ -291,7 +319,6 @@
       </div>
       <div class="bar-right">
         <span class="hw-badge" id="hw-badge" style="display:none"></span>
-        <button id="speed-btn" title="Velocidade ([ / ])">1x</button>
         <button class="icon-btn" id="fs-btn" title="Tela cheia (F)">
           <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
         </button>
@@ -319,6 +346,10 @@
     const subToggleBtn = document.getElementById('sub-toggle-btn');
     const subMenuBtn = document.getElementById('sub-menu-btn');
     const subMenu = document.getElementById('sub-menu');
+    const speedTopBtn = document.getElementById('speed-top-btn');
+    const speedTopLabel = document.getElementById('speed-top-label');
+    const speedMenu = document.getElementById('speed-menu');
+    const subOverlay = document.getElementById('subtitle-overlay');
     const subFileInput = document.getElementById('sub-file-input');
     const dropOverlay = document.getElementById('drop-overlay');
     const resumeBanner = document.getElementById('resume-banner');
@@ -339,7 +370,6 @@
     const muteIcon = document.getElementById('mute-icon');
     const volSlider = document.getElementById('vol-slider');
     const hwBadge = document.getElementById('hw-badge');
-    const speedBtn = document.getElementById('speed-btn');
     const fsBtn = document.getElementById('fs-btn');
 
     let osdTimer = null;
@@ -384,6 +414,7 @@
       openMenuName = null;
       audioMenu.classList.remove('open');
       subMenu.classList.remove('open');
+      speedMenu.classList.remove('open');
       showUi();
     };
 
@@ -395,6 +426,7 @@
       openMenuName = name;
       audioMenu.classList.toggle('open', name === 'audio');
       subMenu.classList.toggle('open', name === 'sub');
+      speedMenu.classList.toggle('open', name === 'speed');
       clearTimeout(hideUiTimer);
       toolbar.classList.remove('hidden');
     };
@@ -740,6 +772,7 @@
 
     v.addEventListener('ratechange', () => {
       updateCustomBar();
+      renderSpeedMenu();
       if (!isUsingAltAudio()) return;
       altAudio.playbackRate = v.playbackRate;
     });
@@ -751,7 +784,10 @@
       altAudio.muted = v.muted;
     });
 
-    v.addEventListener('timeupdate', updateCustomBar);
+    v.addEventListener('timeupdate', () => {
+      updateCustomBar();
+      renderSubtitleCue();
+    });
     v.addEventListener('progress', updateCustomBar);
 
     v.addEventListener('seeking', () => {
@@ -850,7 +886,6 @@
         : '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>';
 
       volSlider.value = muted ? 0 : v.volume;
-      speedBtn.textContent = (v.playbackRate || 1) + 'x';
     }
 
     const togglePlayPause = () => {
@@ -923,13 +958,6 @@
       });
       volSlider.addEventListener('mouseup', () => volSlider.blur());
 
-      const speeds = [1, 1.25, 1.5, 2, 0.75];
-      speedBtn.addEventListener('click', () => {
-        const idx = speeds.indexOf(v.playbackRate);
-        v.playbackRate = speeds[(idx + 1) % speeds.length];
-        show(v.playbackRate + 'x');
-      });
-
       fsBtn.addEventListener('click', () => {
         document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
       });
@@ -939,12 +967,52 @@
       });
     }
 
-    // --- Subtitles management ---
+    // --- Playback speed menu (top toolbar) ---
+    const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
+
+    const renderSpeedMenu = () => {
+      const rate = +(v.playbackRate || 1).toFixed(2);
+      speedTopLabel.textContent = rate + 'x';
+      speedTopBtn.classList.toggle('active', rate !== 1);
+
+      speedMenu.innerHTML = '';
+      const hdr = document.createElement('div');
+      hdr.className = 'pop-header';
+      hdr.textContent = 'Velocidade ([ / ])';
+      speedMenu.appendChild(hdr);
+
+      SPEED_OPTIONS.forEach((opt) => {
+        const selected = Math.abs(rate - opt) < 0.01;
+        const btn = document.createElement('button');
+        btn.className = 'pop-item' + (selected ? ' selected' : '');
+        btn.innerHTML = `
+          <span class="pop-check">${selected ? '✓' : ''}</span>
+          <span class="pop-label">${opt}x</span>
+          <span class="pop-meta">${opt === 1 ? 'Normal' : ''}</span>
+        `;
+        btn.addEventListener('click', () => {
+          v.playbackRate = opt;
+          show(opt + 'x');
+          closeMenus();
+        });
+        speedMenu.appendChild(btn);
+      });
+    };
+
+    speedTopBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleMenu('speed');
+    });
+
+    // --- Subtitles management (rendered via overlay so Chrome's native ⋮ overflow button never appears) ---
     const subtitleTracks = CONFIG.subtitleTracks || [];
-    const trackElements = new Map();
+    const subtitleCuesCache = new Map(); // url -> [{start, end, html}]
     let activeSubId = null;
+    let activeSubCues = [];
+    let activeSubGen = 0;
+    let lastRenderedCueHtml = '';
     let lastSubId = CONFIG.preferredSubId;
-    let updatingTracksProgrammatically = false;
+    let nativeFsTrackEl = null;
 
     const buildSubUrl = (sub, offset) => {
       if (isTranscode && offset > 0.001) {
@@ -953,56 +1021,148 @@
       return sub.url;
     };
 
-    const addSubtitleTrackElement = (sub) => {
-      if (!sub.supported) return;
-      const el = document.createElement('track');
-      el.kind = 'subtitles';
-      el.label = sub.label;
-      el.srclang = sub.srclang || 'pt';
-      el.src = buildSubUrl(sub, streamOffset);
-      v.appendChild(el);
-      el.track.mode = 'disabled';
-      trackElements.set(sub.id, el);
+    const parseVttTimestamp = (ts) => {
+      const p = ts.split(':');
+      if (p.length === 3) return (+p[0]) * 3600 + (+p[1]) * 60 + parseFloat(p[2]);
+      if (p.length === 2) return (+p[0]) * 60 + parseFloat(p[1]);
+      return 0;
+    };
+
+    const sanitizeCueText = (raw) => {
+      // Strip WebVTT voice/class/timestamp tags while keeping <i>, <b>, <u>
+      let s = raw
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      s = s.replace(/&lt;(\/?)(i|b|u)&gt;/gi, '<$1$2>');
+      s = s.replace(/&lt;\/?(?:c(?:\.[^&]*)?|v(?:\s[^&]*)?|lang(?:\s[^&]*)?|ruby|rt|\d{2}:\d{2}[^&]*)&gt;/gi, '');
+      return s.trim();
+    };
+
+    const parseWebVtt = (text) => {
+      const cues = [];
+      const blocks = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n\n+/);
+      const timeRe = /^((?:\d{2,}:)?\d{2}:\d{2}\.\d{3})\s*-->\s*((?:\d{2,}:)?\d{2}:\d{2}\.\d{3})/;
+      for (const block of blocks) {
+        const lines = block.split('\n');
+        if (!lines.length || /^(WEBVTT|NOTE|STYLE|REGION)\b/.test(lines[0].trim())) continue;
+        let timeIdx = -1;
+        let match = null;
+        for (let i = 0; i < lines.length; i++) {
+          const m = timeRe.exec(lines[i].trim());
+          if (m) { timeIdx = i; match = m; break; }
+        }
+        if (!match || timeIdx + 1 >= lines.length) continue;
+        const start = parseVttTimestamp(match[1]);
+        const end = parseVttTimestamp(match[2]);
+        const cueHtml = sanitizeCueText(lines.slice(timeIdx + 1).join('\n'));
+        if (cueHtml && end > start) {
+          cues.push({ start, end, html: cueHtml });
+        }
+      }
+      return cues;
+    };
+
+    const renderSubtitleCue = () => {
+      if (activeSubId === null || activeSubCues.length === 0) {
+        if (lastRenderedCueHtml !== '') {
+          lastRenderedCueHtml = '';
+          subOverlay.innerHTML = '';
+        }
+        return;
+      }
+      const t = v.currentTime || 0;
+      const parts = [];
+      for (let i = 0; i < activeSubCues.length; i++) {
+        const c = activeSubCues[i];
+        if (t >= c.start && t <= c.end) {
+          parts.push(c.html);
+        } else if (c.start > t + 10 && parts.length > 0) {
+          break;
+        }
+      }
+      const nextHtml = parts.join('\n');
+      if (nextHtml !== lastRenderedCueHtml) {
+        lastRenderedCueHtml = nextHtml;
+        subOverlay.innerHTML = nextHtml;
+      }
+    };
+
+    setInterval(() => {
+      if (activeSubId !== null && !v.paused) {
+        renderSubtitleCue();
+      }
+    }, 100);
+
+    // If user clicks Chrome's native fullscreen button on <video>, temporarily mirror active subtitle via <track>
+    const syncNativeFsTrack = () => {
+      if (nativeFsTrackEl) {
+        nativeFsTrackEl.remove();
+        nativeFsTrackEl = null;
+      }
+      if (document.fullscreenElement === v && activeSubId !== null) {
+        const sub = subtitleTracks.find((s) => s.id === activeSubId && s.supported);
+        if (sub) {
+          const el = document.createElement('track');
+          el.kind = 'subtitles';
+          el.label = sub.label;
+          el.srclang = sub.srclang || 'pt';
+          el.src = buildSubUrl(sub, streamOffset);
+          el.default = true;
+          v.appendChild(el);
+          el.track.mode = 'showing';
+          nativeFsTrackEl = el;
+        }
+      }
+    };
+    document.addEventListener('fullscreenchange', syncNativeFsTrack);
+
+    const loadSubtitleCues = async (sub, offset) => {
+      const gen = ++activeSubGen;
+      const url = buildSubUrl(sub, offset);
+      if (subtitleCuesCache.has(url)) {
+        activeSubCues = subtitleCuesCache.get(url);
+        renderSubtitleCue();
+        syncNativeFsTrack();
+        return;
+      }
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const text = await res.text();
+        const cues = parseWebVtt(text);
+        subtitleCuesCache.set(url, cues);
+        if (gen !== activeSubGen) return;
+        activeSubCues = cues;
+        renderSubtitleCue();
+        syncNativeFsTrack();
+      } catch (_) {}
     };
 
     const refreshSubtitleOffset = (offset) => {
-      if (!isTranscode) return;
-      updatingTracksProgrammatically = true;
-      for (const sub of subtitleTracks) {
-        const oldEl = trackElements.get(sub.id);
-        if (!oldEl) continue;
-        const wasShowing = sub.id === activeSubId;
-        oldEl.remove();
-        const newEl = document.createElement('track');
-        newEl.kind = 'subtitles';
-        newEl.label = sub.label;
-        newEl.srclang = sub.srclang || 'pt';
-        newEl.src = buildSubUrl(sub, offset);
-        v.appendChild(newEl);
-        newEl.track.mode = wasShowing ? 'showing' : 'disabled';
-        trackElements.set(sub.id, newEl);
+      if (!isTranscode || activeSubId === null) return;
+      const sub = subtitleTracks.find((s) => s.id === activeSubId && s.supported);
+      if (sub) {
+        activeSubCues = [];
+        renderSubtitleCue();
+        loadSubtitleCues(sub, offset);
       }
-      setTimeout(() => { updatingTracksProgrammatically = false; }, 0);
     };
 
-    subtitleTracks.forEach(addSubtitleTrackElement);
-
     const setSubtitle = (id, announce = true) => {
-      updatingTracksProgrammatically = true;
-      let chosen = null;
-      for (const sub of subtitleTracks) {
-        const el = trackElements.get(sub.id);
-        if (!el) continue;
-        if (sub.id === id) {
-          el.track.mode = 'showing';
-          chosen = sub;
-        } else {
-          el.track.mode = 'disabled';
-        }
-      }
+      const chosen = (id !== null)
+        ? subtitleTracks.find((s) => s.id === id && s.supported) || null
+        : null;
       activeSubId = chosen ? chosen.id : null;
-      if (chosen) lastSubId = chosen.id;
-      setTimeout(() => { updatingTracksProgrammatically = false; }, 0);
+      if (chosen) {
+        lastSubId = chosen.id;
+        loadSubtitleCues(chosen, streamOffset);
+      } else {
+        activeSubGen++;
+        activeSubCues = [];
+        renderSubtitleCue();
+        syncNativeFsTrack();
+      }
 
       renderSubMenu();
       saveState();
@@ -1045,22 +1205,6 @@
         setSubtitle(supported[idx + 1].id, true);
       }
     };
-
-    if (v.textTracks) {
-      v.textTracks.addEventListener('change', () => {
-        if (updatingTracksProgrammatically) return;
-        let foundId = null;
-        for (const [id, el] of trackElements.entries()) {
-          if (el.track.mode === 'showing') {
-            foundId = id;
-            break;
-          }
-        }
-        activeSubId = foundId;
-        if (foundId !== null) lastSubId = foundId;
-        renderSubMenu();
-      });
-    }
 
     const renderSubMenu = () => {
       const showSubCtrl = !CONFIG.isAudio || subtitleTracks.length > 0;
@@ -1146,7 +1290,6 @@
         }
         const sub = await res.json();
         subtitleTracks.push(sub);
-        addSubtitleTrackElement(sub);
         setSubtitle(sub.id, true);
       } catch (err) {
         show('Falha ao carregar legenda', 2200);
@@ -1443,6 +1586,7 @@
 
     renderAudioMenu();
     renderSubMenu();
+    renderSpeedMenu();
     if (CONFIG.initialSubId !== null) {
       setSubtitle(CONFIG.initialSubId, false);
     }

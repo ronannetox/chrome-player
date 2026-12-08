@@ -161,11 +161,11 @@ func makeHandler(app *AppContext) http.Handler {
 		cfgBytes, _ := json.Marshal(cfg)
 		cfgJSON := strings.ReplaceAll(string(cfgBytes), "</", `<\/`)
 
-		videoAttrs := "playsinline"
+		videoAttrs := `playsinline disablePictureInPicture`
 		if !cfg.TranscodeMode {
 			useNativeAutoplay := cfg.InitialAudioIdx == nil ||
 				(cfg.NativeAudioIdx != nil && *cfg.InitialAudioIdx == *cfg.NativeAudioIdx)
-			videoAttrs = `src="/media" controls`
+			videoAttrs = `src="/media" controls controlsList="nodownload noplaybackrate noremoteplayback" disablePictureInPicture`
 			if useNativeAutoplay {
 				videoAttrs += " autoplay"
 			}
