@@ -130,6 +130,8 @@ type SubtitleTrack struct {
 }
 
 type FrontendConfig struct {
+	HasMedia        bool            `json:"hasMedia"`
+	Title           string          `json:"title"`
 	IsAudio         bool            `json:"isAudio"`
 	TranscodeMode   bool            `json:"transcodeMode"`
 	TranscodeBadge  string          `json:"transcodeBadge"`
@@ -735,6 +737,28 @@ func (m *MediaState) AddUploadedSubtitle(filename string, raw []byte) (SubtitleT
 	return sub, nil
 }
 
+func (m *MediaState) AddSubtitleFromFile(filePath string) (SubtitleTrack, error) {
+	raw, err := os.ReadFile(filePath)
+	if err != nil {
+		return SubtitleTrack{}, errors.New("Não foi possível ler o arquivo de legenda")
+	}
+	sub, err := m.AddUploadedSubtitle(filepath.Base(filePath), raw)
+	if err != nil {
+		return SubtitleTrack{}, err
+	}
+	m.subMu.Lock()
+	for i := range m.subtitleTracks {
+		if m.subtitleTracks[i].ID == sub.ID {
+			m.subtitleTracks[i].Key = "external:" + filepath.Base(filePath)
+			m.subtitleTracks[i].Meta = "Externa"
+			sub = m.subtitleTracks[i]
+			break
+		}
+	}
+	m.subMu.Unlock()
+	return sub, nil
+}
+
 func (m *MediaState) GetSubtitleVttPath(sid int) string {
 	m.subMu.Lock()
 	p := m.subtitleFiles[sid]
@@ -810,6 +834,8 @@ func (m *MediaState) FrontendConfig() FrontendConfig {
 	m.subMu.Unlock()
 
 	return FrontendConfig{
+		HasMedia:        true,
+		Title:           filepath.Base(m.mediaPath),
 		IsAudio:         m.isAudio,
 		TranscodeMode:   m.transcodeMode,
 		TranscodeBadge:  m.transcodeBadge,

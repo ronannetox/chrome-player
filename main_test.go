@@ -138,6 +138,20 @@ func TestFullEndToEnd(t *testing.T) {
 		t.Fatalf("uploaded VTT decode failed: %q", string(upVtt))
 	}
 
+	// Test native disk subtitle loading (used by /subtitle/pick)
+	diskSrt := filepath.Join(tmp, "picked.pt.srt")
+	_ = os.WriteFile(diskSrt, []byte("1\n00:00:00,200 --> 00:00:01,800\nLegenda escolhida!\n"), 0o600)
+	pickedSub, err := st.AddSubtitleFromFile(diskSrt)
+	if err != nil {
+		t.Fatalf("AddSubtitleFromFile failed: %v", err)
+	}
+	rPick, _ := http.Get(ts.URL + pickedSub.URL)
+	pickVtt, _ := io.ReadAll(rPick.Body)
+	rPick.Body.Close()
+	if !strings.Contains(string(pickVtt), "Legenda escolhida!") {
+		t.Fatalf("picked VTT failed: %q", string(pickVtt))
+	}
+
 	// GET /audio/1 (AC3 -> WebM Opus)
 	rAud, err := http.Get(ts.URL + "/audio/1?t=1.0&sid=1")
 	if err != nil {

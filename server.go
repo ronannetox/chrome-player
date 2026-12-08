@@ -20,9 +20,6 @@ import (
 //go:embed web/player.html
 var playerHTMLTemplate string
 
-//go:embed web/empty.html
-var emptyHTMLTemplate string
-
 type AppContext struct {
 	workRoot   string
 	stateStore *StateStore
@@ -117,8 +114,32 @@ func (a *AppContext) PromptAndOpen() map[string]any {
 	if !isMediaExt(filepath.Ext(chosen)) {
 		return map[string]any{"ok": false, "error": "Selecione um arquivo de vídeo ou áudio válido."}
 	}
-	a.OpenFile(chosen, nil)
-	return map[string]any{"ok": true}
+	newState := a.OpenFile(chosen, nil)
+	return map[string]any{"ok": true, "config": newState.FrontendConfig()}
+}
+
+func (a *AppContext) PromptAndLoadSubtitle() map[string]any {
+	st := a.GetState()
+	if st == nil {
+		return map[string]any{"ok": false, "error": "Nenhum vídeo carregado."}
+	}
+	if !a.dialogMu.TryLock() {
+		return map[string]any{"ok": false, "busy": true}
+	}
+	defer a.dialogMu.Unlock()
+
+	chosen, hasPicker := pickSubtitleFile(filepath.Dir(st.mediaPath))
+	if !hasPicker {
+		return map[string]any{"ok": false, "fallback": true}
+	}
+	if chosen == "" {
+		return map[string]any{"ok": false, "cancelled": true}
+	}
+	sub, err := st.AddSubtitleFromFile(chosen)
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	return map[string]any{"ok": true, "subtitle": sub}
 }
 
 func (a *AppContext) Cleanup() {
@@ -152,32 +173,42 @@ func makeHandler(app *AppContext) http.Handler {
 		st := app.GetState()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if st == nil {
-			_, _ = io.WriteString(w, emptyHTMLTemplate)
-			return
-		}
 
-		cfg := st.FrontendConfig()
-		cfgBytes, _ := json.Marshal(cfg)
-		cfgJSON := strings.ReplaceAll(string(cfgBytes), "</", `<\/`)
-
+		var cfg FrontendConfig
+		var title string
 		videoAttrs := `playsinline disablePictureInPicture`
-		if !cfg.TranscodeMode {
-			useNativeAutoplay := cfg.InitialAudioIdx == nil ||
-				(cfg.NativeAudioIdx != nil && *cfg.InitialAudioIdx == *cfg.NativeAudioIdx)
-			videoAttrs = `src="/media" playsinline disablePictureInPicture`
-			if useNativeAutoplay {
-				videoAttrs += " autoplay"
+		audioDisplay := "none"
+
+		if st == nil {
+			title = "Chrome Player"
+			cfg = FrontendConfig{
+				HasMedia:       false,
+				Title:          title,
+				SavedVolume:    1.0,
+				AudioTracks:    []AudioTrack{},
+				SubtitleTracks: []SubtitleTrack{},
+			}
+		} else {
+			cfg = st.FrontendConfig()
+			title = cfg.Title
+			if !cfg.TranscodeMode {
+				useNativeAutoplay := cfg.InitialAudioIdx == nil ||
+					(cfg.NativeAudioIdx != nil && *cfg.InitialAudioIdx == *cfg.NativeAudioIdx)
+				videoAttrs = `src="/media" playsinline disablePictureInPicture`
+				if useNativeAutoplay {
+					videoAttrs += " autoplay"
+				}
+			}
+			if st.isAudio {
+				audioDisplay = "flex"
 			}
 		}
 
-		audioDisplay := "none"
-		if st.isAudio {
-			audioDisplay = "flex"
-		}
+		cfgBytes, _ := json.Marshal(cfg)
+		cfgJSON := strings.ReplaceAll(string(cfgBytes), "</", `<\/`)
 
 		page := strings.NewReplacer(
-			"__TITLE__", html.EscapeString(filepath.Base(st.mediaPath)),
+			"__TITLE__", html.EscapeString(title),
 			"__AUDIO_DISPLAY__", audioDisplay,
 			"__VIDEO_ATTRS__", videoAttrs,
 			"__CONFIG_JSON__", cfgJSON,
@@ -429,6 +460,17 @@ func makeHandler(app *AppContext) http.Handler {
 		flusher, _ := w.(http.Flusher)
 		buf := make([]byte, 32*1024)
 		_, _ = io.CopyBuffer(flushWriter{w: w, f: flusher}, stdout, buf)
+	})
+
+	mux.HandleFunc("/subtitle/pick", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		res := app.PromptAndLoadSubtitle()
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(res)
 	})
 
 	mux.HandleFunc("/subtitle/upload", func(w http.ResponseWriter, r *http.Request) {
