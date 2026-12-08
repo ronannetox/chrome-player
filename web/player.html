@@ -1503,6 +1503,9 @@
     resumeBanner.addEventListener('mousedown', preventBtnFocus);
     emptyScreen.addEventListener('mousedown', preventBtnFocus);
 
+    // Disable browser right-click context menu
+    window.addEventListener('contextmenu', (e) => e.preventDefault(), true);
+
     // --- Keyboard shortcuts (capture phase on window so native <video> controls never swallow keys) ---
     const consumeKey = (e) => {
       e.preventDefault();
