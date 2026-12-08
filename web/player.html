@@ -10,24 +10,10 @@
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     user-select: none;
   }
+  body.hide-cursor, body.hide-cursor video { cursor: none; }
   video { width: 100%; height: 100%; object-fit: contain; outline: none; display: block; }
-  video::-webkit-media-controls-overflow-button { display: none !important; }
-  video::cue {
-    color: #fff;
-    background: transparent;
-    font-family: "Segoe UI", Roboto, Arial, sans-serif;
-    font-size: 1.05em;
-    line-height: 1.35;
-    text-shadow:
-      0 2px 4px rgba(0, 0, 0, 0.95),
-      0 0 3px #000,
-      1px 1px 0 #000,
-      -1px -1px 0 #000,
-      1px -1px 0 #000,
-      -1px 1px 0 #000;
-  }
   #subtitle-overlay {
-    position: fixed; left: 50%; bottom: 64px; z-index: 25;
+    position: fixed; left: 50%; bottom: 82px; z-index: 25;
     transform: translateX(-50%);
     max-width: 84vw; padding: 0 16px;
     text-align: center; pointer-events: none;
@@ -37,6 +23,7 @@
     font-weight: 500;
     line-height: 1.35;
     white-space: pre-line;
+    transition: bottom 0.25s ease;
     text-shadow:
       0 2px 5px rgba(0, 0, 0, 0.96),
       0 0 4px #000,
@@ -45,6 +32,7 @@
       1.5px -1.5px 0 #000,
       -1.5px 1.5px 0 #000;
   }
+  body.ui-hidden #subtitle-overlay { bottom: 34px; }
   #subtitle-overlay:empty { display: none; }
   #audio-title {
     display: __AUDIO_DISPLAY__;
@@ -121,15 +109,14 @@
   .pop-meta { font-size: 11px; color: #9a9aa6; flex-shrink: 0; }
   .pop-divider { height: 1px; background: rgba(255, 255, 255, 0.1); margin: 5px 4px; }
 
-  /* Custom bottom bar used only in GPU/remux transcode mode */
+  /* Unified bottom player bar */
   #bottom-bar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 35;
-    display: none; flex-direction: column; gap: 6px;
-    padding: 22px 18px 12px;
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 24px 18px 12px;
     background: linear-gradient(to top, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0.45) 65%, transparent 100%);
     opacity: 1; transition: opacity 0.25s ease;
   }
-  #bottom-bar.enabled { display: flex; }
   #bottom-bar.hidden { opacity: 0; pointer-events: none; }
   #seek-wrap {
     position: relative; width: 100%; height: 18px;
@@ -320,7 +307,7 @@
       <div class="bar-right">
         <span class="hw-badge" id="hw-badge" style="display:none"></span>
         <button class="icon-btn" id="fs-btn" title="Tela cheia (F)">
-          <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+          <svg id="fs-icon" viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
         </button>
       </div>
     </div>
@@ -371,6 +358,7 @@
     const volSlider = document.getElementById('vol-slider');
     const hwBadge = document.getElementById('hw-badge');
     const fsBtn = document.getElementById('fs-btn');
+    const fsIcon = document.getElementById('fs-icon');
 
     let osdTimer = null;
     const show = (txt, ms = 1100) => {
@@ -397,14 +385,16 @@
 
     const showUi = () => {
       toolbar.classList.remove('hidden');
-      if (CONFIG.transcodeMode) bottomBar.classList.remove('hidden');
+      bottomBar.classList.remove('hidden');
+      document.body.classList.remove('ui-hidden', 'hide-cursor');
       clearTimeout(hideUiTimer);
-      if (!openMenuName && !isDraggingSeek) {
+      if (!openMenuName && !isDraggingSeek && !CONFIG.isAudio) {
         hideUiTimer = setTimeout(() => {
-          const hovering = toolbar.matches(':hover') || (CONFIG.transcodeMode && bottomBar.matches(':hover'));
-          if (!openMenuName && !isDraggingSeek && !hovering && !(CONFIG.transcodeMode && v.paused)) {
+          const hovering = toolbar.matches(':hover') || bottomBar.matches(':hover');
+          if (!openMenuName && !isDraggingSeek && !hovering && !v.paused && !CONFIG.isAudio) {
             toolbar.classList.add('hidden');
-            if (CONFIG.transcodeMode) bottomBar.classList.add('hidden');
+            bottomBar.classList.add('hidden');
+            document.body.classList.add('ui-hidden', 'hide-cursor');
           }
         }, 2500);
       }
@@ -461,8 +451,8 @@
     );
 
     const getCurrentTime = () => {
-      if (!isTranscode) return v.currentTime || 0;
       if (pendingSeekTarget !== null) return pendingSeekTarget;
+      if (!isTranscode) return v.currentTime || 0;
       return Math.min(getDuration() || Infinity, streamOffset + (v.currentTime || 0));
     };
 
@@ -519,7 +509,9 @@
       const clamped = Math.max(0, dur > 0 ? Math.min(dur, targetTime) : targetTime);
 
       if (!isTranscode) {
+        pendingSeekTarget = null;
         v.currentTime = clamped;
+        updateCustomBar();
         return;
       }
 
@@ -744,7 +736,7 @@
     v.addEventListener('pause', () => {
       updateCustomBar();
       saveState();
-      if (isTranscode) showUi();
+      showUi();
       if (!isUsingAltAudio() || isSyncingAudio) return;
       altAudio.pause();
     });
@@ -789,6 +781,8 @@
       renderSubtitleCue();
     });
     v.addEventListener('progress', updateCustomBar);
+    v.addEventListener('loadedmetadata', updateCustomBar);
+    v.addEventListener('durationchange', updateCustomBar);
 
     v.addEventListener('seeking', () => {
       if (!isUsingAltAudio() || isSyncingAudio) return;
@@ -858,9 +852,8 @@
       }
     }, 450);
 
-    // --- Custom bottom bar logic (transcode mode) ---
+    // --- Unified bottom bar logic (native + GPU/remux transcode) ---
     function updateCustomBar() {
-      if (!isTranscode) return;
       const dur = getDuration();
       const cur = getCurrentTime();
       const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
@@ -888,6 +881,17 @@
       volSlider.value = muted ? 0 : v.volume;
     }
 
+    const updateFsIcon = () => {
+      fsIcon.innerHTML = document.fullscreenElement
+        ? '<path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/>'
+        : '<path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>';
+    };
+    document.addEventListener('fullscreenchange', updateFsIcon);
+
+    const toggleFullscreen = () => {
+      document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+    };
+
     const togglePlayPause = () => {
       if (isTranscode && v.ended) {
         loadTranscodeStream(0, activeAudioIdx, true);
@@ -896,76 +900,84 @@
       v.paused ? v.play().catch(() => {}) : v.pause();
     };
 
-    if (isTranscode) {
-      bottomBar.classList.add('enabled');
-      if (CONFIG.transcodeBadge) {
-        hwBadge.textContent = CONFIG.transcodeBadge;
-        hwBadge.style.display = 'inline-block';
-      }
-
-      const calcSeekTime = (clientX) => {
-        const rect = seekWrap.getBoundingClientRect();
-        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-        return { ratio, time: ratio * getDuration() };
-      };
-
-      const updateSeekTip = (clientX) => {
-        const { ratio, time } = calcSeekTime(clientX);
-        seekTip.style.left = (ratio * 100) + '%';
-        seekTip.textContent = fmtTime(time);
-      };
-
-      seekWrap.addEventListener('mousemove', (e) => {
-        updateSeekTip(e.clientX);
-      });
-
-      seekWrap.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        isDraggingSeek = true;
-        seekWrap.classList.add('dragging');
-        const { time } = calcSeekTime(e.clientX);
-        pendingSeekTarget = time;
-        updateSeekTip(e.clientX);
-        updateCustomBar();
-      });
-
-      window.addEventListener('mousemove', (e) => {
-        if (!isDraggingSeek) return;
-        const { time } = calcSeekTime(e.clientX);
-        pendingSeekTarget = time;
-        updateSeekTip(e.clientX);
-        updateCustomBar();
-      });
-
-      window.addEventListener('mouseup', (e) => {
-        if (!isDraggingSeek) return;
-        isDraggingSeek = false;
-        seekWrap.classList.remove('dragging');
-        const { time } = calcSeekTime(e.clientX);
-        seekTo(time, 0);
-        showUi();
-      });
-
-      playBtn.addEventListener('click', togglePlayPause);
-      muteBtn.addEventListener('click', () => {
-        v.muted = !v.muted;
-        show(v.muted ? 'Mudo' : 'Som');
-      });
-      volSlider.addEventListener('input', () => {
-        const val = parseFloat(volSlider.value);
-        v.volume = val;
-        v.muted = val === 0;
-      });
-      volSlider.addEventListener('mouseup', () => volSlider.blur());
-
-      fsBtn.addEventListener('click', () => {
-        document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
-      });
-
-      v.addEventListener('click', () => {
-        togglePlayPause();
-      });
+    if (isTranscode && CONFIG.transcodeBadge) {
+      hwBadge.textContent = CONFIG.transcodeBadge;
+      hwBadge.style.display = 'inline-block';
     }
+
+    const calcSeekTime = (clientX) => {
+      const rect = seekWrap.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      return { ratio, time: ratio * getDuration() };
+    };
+
+    const updateSeekTip = (clientX) => {
+      const { ratio, time } = calcSeekTime(clientX);
+      seekTip.style.left = (ratio * 100) + '%';
+      seekTip.textContent = fmtTime(time);
+    };
+
+    seekWrap.addEventListener('mousemove', (e) => {
+      updateSeekTip(e.clientX);
+    });
+
+    seekWrap.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      isDraggingSeek = true;
+      seekWrap.classList.add('dragging');
+      const { time } = calcSeekTime(e.clientX);
+      pendingSeekTarget = time;
+      updateSeekTip(e.clientX);
+      updateCustomBar();
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!isDraggingSeek) return;
+      const { time } = calcSeekTime(e.clientX);
+      pendingSeekTarget = time;
+      updateSeekTip(e.clientX);
+      updateCustomBar();
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      if (!isDraggingSeek) return;
+      isDraggingSeek = false;
+      seekWrap.classList.remove('dragging');
+      const { time } = calcSeekTime(e.clientX);
+      seekTo(time, 0);
+      showUi();
+    });
+
+    playBtn.addEventListener('click', togglePlayPause);
+    muteBtn.addEventListener('click', () => {
+      v.muted = !v.muted;
+      show(v.muted ? 'Mudo' : 'Som');
+    });
+    volSlider.addEventListener('input', () => {
+      const val = parseFloat(volSlider.value);
+      v.volume = val;
+      v.muted = val === 0;
+    });
+    volSlider.addEventListener('mouseup', () => volSlider.blur());
+    fsBtn.addEventListener('click', toggleFullscreen);
+
+    // Debounced click (play/pause) vs dblclick (fullscreen) on video surface
+    let videoClickTimer = null;
+    v.addEventListener('click', () => {
+      if (openMenuName) {
+        closeMenus();
+        return;
+      }
+      clearTimeout(videoClickTimer);
+      videoClickTimer = setTimeout(() => {
+        togglePlayPause();
+      }, 210);
+    });
+    v.addEventListener('dblclick', (e) => {
+      if (toolbar.contains(e.target) || bottomBar.contains(e.target) || resumeBanner.contains(e.target)) return;
+      clearTimeout(videoClickTimer);
+      toggleFullscreen();
+    });
 
     // --- Playback speed menu (top toolbar) ---
     const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
@@ -1012,7 +1024,6 @@
     let activeSubGen = 0;
     let lastRenderedCueHtml = '';
     let lastSubId = CONFIG.preferredSubId;
-    let nativeFsTrackEl = null;
 
     const buildSubUrl = (sub, offset) => {
       if (isTranscode && offset > 0.001) {
@@ -1094,36 +1105,12 @@
       }
     }, 100);
 
-    // If user clicks Chrome's native fullscreen button on <video>, temporarily mirror active subtitle via <track>
-    const syncNativeFsTrack = () => {
-      if (nativeFsTrackEl) {
-        nativeFsTrackEl.remove();
-        nativeFsTrackEl = null;
-      }
-      if (document.fullscreenElement === v && activeSubId !== null) {
-        const sub = subtitleTracks.find((s) => s.id === activeSubId && s.supported);
-        if (sub) {
-          const el = document.createElement('track');
-          el.kind = 'subtitles';
-          el.label = sub.label;
-          el.srclang = sub.srclang || 'pt';
-          el.src = buildSubUrl(sub, streamOffset);
-          el.default = true;
-          v.appendChild(el);
-          el.track.mode = 'showing';
-          nativeFsTrackEl = el;
-        }
-      }
-    };
-    document.addEventListener('fullscreenchange', syncNativeFsTrack);
-
     const loadSubtitleCues = async (sub, offset) => {
       const gen = ++activeSubGen;
       const url = buildSubUrl(sub, offset);
       if (subtitleCuesCache.has(url)) {
         activeSubCues = subtitleCuesCache.get(url);
         renderSubtitleCue();
-        syncNativeFsTrack();
         return;
       }
       try {
@@ -1135,7 +1122,6 @@
         if (gen !== activeSubGen) return;
         activeSubCues = cues;
         renderSubtitleCue();
-        syncNativeFsTrack();
       } catch (_) {}
     };
 
@@ -1161,7 +1147,6 @@
         activeSubGen++;
         activeSubCues = [];
         renderSubtitleCue();
-        syncNativeFsTrack();
       }
 
       renderSubMenu();
@@ -1468,11 +1453,6 @@
       }
     }, true);
 
-    v.addEventListener('dblclick', (e) => {
-      if (toolbar.contains(e.target) || bottomBar.contains(e.target) || resumeBanner.contains(e.target)) return;
-      document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
-    });
-
     // --- Persistent state & VLC-style resume banner ---
     let stateReady = false;
     let endedSaved = false;
@@ -1587,6 +1567,8 @@
     renderAudioMenu();
     renderSubMenu();
     renderSpeedMenu();
+    updateCustomBar();
+    updateFsIcon();
     if (CONFIG.initialSubId !== null) {
       setSubtitle(CONFIG.initialSubId, false);
     }

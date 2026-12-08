@@ -165,7 +165,7 @@ func makeHandler(app *AppContext) http.Handler {
 		if !cfg.TranscodeMode {
 			useNativeAutoplay := cfg.InitialAudioIdx == nil ||
 				(cfg.NativeAudioIdx != nil && *cfg.InitialAudioIdx == *cfg.NativeAudioIdx)
-			videoAttrs = `src="/media" controls controlsList="nodownload noplaybackrate noremoteplayback" disablePictureInPicture`
+			videoAttrs = `src="/media" playsinline disablePictureInPicture`
 			if useNativeAutoplay {
 				videoAttrs += " autoplay"
 			}
