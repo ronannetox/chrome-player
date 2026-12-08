@@ -941,10 +941,23 @@
       volSlider.value = muted ? 0 : v.volume;
     }
 
+    let fileChooserOpen = false;
+    let fileChooserClosedAt = 0;
+
+    const syncKeyboardLock = () => {
+      if (!navigator.keyboard) return;
+      if (document.fullscreenElement) {
+        navigator.keyboard.lock(['Escape']).catch(() => {});
+      } else {
+        try { navigator.keyboard.unlock(); } catch (_) {}
+      }
+    };
+
     const updateFsIcon = () => {
       fsIcon.innerHTML = document.fullscreenElement
         ? '<path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/>'
         : '<path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>';
+      syncKeyboardLock();
     };
     document.addEventListener('fullscreenchange', updateFsIcon);
 
@@ -1222,6 +1235,9 @@
     const pickSubtitleNative = async () => {
       if (pickingSubtitle || !hasMedia) return;
       pickingSubtitle = true;
+      fileChooserOpen = true;
+      const wasFs = !!document.fullscreenElement;
+      if (wasFs) syncKeyboardLock();
       closeMenus();
       clearTimeout(hideUiTimer);
       try {
@@ -1237,9 +1253,15 @@
         }
       } catch (err) {
         show('Falha ao abrir seletor de legendas', 2200);
+      } finally {
+        pickingSubtitle = false;
+        fileChooserOpen = false;
+        fileChooserClosedAt = performance.now();
+        if (wasFs && !document.fullscreenElement) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        }
+        showUi();
       }
-      pickingSubtitle = false;
-      showUi();
     };
 
     const toggleSubtitles = () => {
@@ -1410,6 +1432,9 @@
     const openAnotherFile = async () => {
       if (openingMedia) return;
       openingMedia = true;
+      fileChooserOpen = true;
+      const wasFs = !!document.fullscreenElement;
+      if (wasFs) syncKeyboardLock();
       closeMenus();
       clearTimeout(hideUiTimer);
       if (hasMedia) {
@@ -1424,9 +1449,6 @@
         const data = await res.json();
         if (data.ok && data.config) {
           applyMediaConfig(data.config, false);
-          openingMedia = false;
-          emptyOpenBtn.disabled = false;
-          emptyOpenLabel.textContent = 'Abrir arquivo';
           return;
         }
         if (data.error) {
@@ -1436,11 +1458,17 @@
       } catch (err) {
         if (hasMedia) show('Erro ao abrir seletor de arquivos', 2200);
         else emptyStatus.textContent = 'Não foi possível abrir o seletor de arquivos.';
+      } finally {
+        openingMedia = false;
+        fileChooserOpen = false;
+        fileChooserClosedAt = performance.now();
+        emptyOpenBtn.disabled = false;
+        emptyOpenLabel.textContent = 'Abrir arquivo';
+        if (wasFs && !document.fullscreenElement) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        }
+        showUi();
       }
-      openingMedia = false;
-      emptyOpenBtn.disabled = false;
-      emptyOpenLabel.textContent = 'Abrir arquivo';
-      showUi();
     };
 
     emptyOpenBtn.addEventListener('click', (e) => {
@@ -1491,6 +1519,29 @@
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
+      if (e.key === 'Escape') {
+        if (fileChooserOpen || (performance.now() - fileChooserClosedAt) < 800) {
+          consumeKey(e);
+          return;
+        }
+        if (hasMedia && resumeBannerOpen) {
+          consumeKey(e);
+          dismissResumeBanner();
+          return;
+        }
+        if (hasMedia && openMenuName) {
+          consumeKey(e);
+          closeMenus();
+          return;
+        }
+        if (document.fullscreenElement) {
+          consumeKey(e);
+          document.exitFullscreen().catch(() => {});
+          return;
+        }
+        return;
+      }
+
       if (!hasMedia) {
         if (key === 'o' || e.key === 'Enter' || e.code === 'Space') {
           consumeKey(e);
@@ -1508,12 +1559,6 @@
       if (e.key === 'Enter' && resumeBannerOpen) {
         consumeKey(e);
         acceptResume();
-      } else if (e.key === 'Escape' && resumeBannerOpen) {
-        consumeKey(e);
-        dismissResumeBanner();
-      } else if (e.key === 'Escape' && openMenuName) {
-        consumeKey(e);
-        closeMenus();
       } else if (e.code === 'Space' || key === 'k') {
         consumeKey(e);
         togglePlayPause();
@@ -1568,6 +1613,10 @@
 
     window.addEventListener('keyup', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Escape' && (fileChooserOpen || (performance.now() - fileChooserClosedAt) < 800)) {
+        consumeKey(e);
+        return;
+      }
       if (e.code === 'Space' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         consumeKey(e);
       }
