@@ -29,8 +29,11 @@ type AppContext struct {
 	state      *MediaState
 	sessionSeq int
 
-	initDone chan struct{}
-	dialogMu sync.Mutex
+	initDone       chan struct{}
+	dialogMu       sync.Mutex
+	dialogCancelMu sync.Mutex
+	dialogCancel   context.CancelFunc
+	bgWg           sync.WaitGroup
 }
 
 func NewAppContext(workRoot string, store *StateStore, resume bool) *AppContext {
@@ -85,15 +88,82 @@ func (a *AppContext) OpenFile(mediaPath string, extraSubs []string) *MediaState 
 	a.stateMu.Unlock()
 
 	if oldState != nil {
-		oldState.Cleanup()
+		a.bgWg.Add(1)
+		go func(old *MediaState) {
+			defer a.bgWg.Done()
+			old.Cleanup()
+		}(oldState)
 	}
 	if a.stateStore != nil {
-		a.stateStore.SaveLastDir(filepath.Dir(absPath))
+		dir := filepath.Dir(absPath)
+		a.bgWg.Add(1)
+		go func(d string) {
+			defer a.bgWg.Done()
+			a.stateStore.SaveLastDir(d)
+		}(dir)
 	}
 	return newState
 }
 
-func (a *AppContext) PromptAndOpen() map[string]any {
+func (a *AppContext) OpenFolder(dirPath string) (*MediaState, error) {
+	absDir, _ := filepath.Abs(dirPath)
+
+	a.stateMu.Lock()
+	a.sessionSeq++
+	workDir := filepath.Join(a.workRoot, fmt.Sprintf("s_%d", a.sessionSeq))
+	a.stateMu.Unlock()
+	_ = os.MkdirAll(workDir, 0o755)
+
+	newState, err := NewImageFolderState(absDir, workDir, a.stateStore)
+	if err != nil {
+		return nil, err
+	}
+
+	a.stateMu.Lock()
+	oldState := a.state
+	a.state = newState
+	a.stateMu.Unlock()
+
+	if oldState != nil {
+		a.bgWg.Add(1)
+		go func(old *MediaState) {
+			defer a.bgWg.Done()
+			old.Cleanup()
+		}(oldState)
+	}
+	if a.stateStore != nil {
+		a.bgWg.Add(1)
+		go func(d string) {
+			defer a.bgWg.Done()
+			a.stateStore.SaveLastDir(d)
+		}(absDir)
+	}
+	return newState, nil
+}
+
+func (a *AppContext) beginDialog(parent context.Context) (context.Context, func()) {
+	dctx, cancel := context.WithCancel(parent)
+	a.dialogCancelMu.Lock()
+	a.dialogCancel = cancel
+	a.dialogCancelMu.Unlock()
+	return dctx, func() {
+		a.dialogCancelMu.Lock()
+		a.dialogCancel = nil
+		a.dialogCancelMu.Unlock()
+		cancel()
+	}
+}
+
+func (a *AppContext) CancelDialog() {
+	a.dialogCancelMu.Lock()
+	cancel := a.dialogCancel
+	a.dialogCancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *AppContext) PromptAndOpen(ctx context.Context) map[string]any {
 	if !a.dialogMu.TryLock() {
 		return map[string]any{"ok": false, "busy": true}
 	}
@@ -107,18 +177,47 @@ func (a *AppContext) PromptAndOpen() map[string]any {
 		initialDir = a.stateStore.GetLastDir()
 	}
 
-	chosen := pickMediaFile(initialDir)
+	dctx, finish := a.beginDialog(ctx)
+	defer finish()
+	chosen := pickMediaFile(dctx, initialDir)
 	if chosen == "" {
 		return map[string]any{"ok": false, "cancelled": true}
 	}
 	if !isMediaExt(filepath.Ext(chosen)) {
-		return map[string]any{"ok": false, "error": "Selecione um arquivo de vídeo ou áudio válido."}
+		return map[string]any{"ok": false, "error": "Selecione um arquivo de vídeo, áudio ou imagem válido."}
 	}
 	newState := a.OpenFile(chosen, nil)
 	return map[string]any{"ok": true, "config": newState.FrontendConfig()}
 }
 
-func (a *AppContext) PromptAndLoadSubtitle() map[string]any {
+func (a *AppContext) PromptAndOpenFolder(ctx context.Context) map[string]any {
+	if !a.dialogMu.TryLock() {
+		return map[string]any{"ok": false, "busy": true}
+	}
+	defer a.dialogMu.Unlock()
+
+	cur := a.GetState()
+	initialDir := ""
+	if cur != nil {
+		initialDir = filepath.Dir(cur.mediaPath)
+	} else if a.stateStore != nil {
+		initialDir = a.stateStore.GetLastDir()
+	}
+
+	dctx, finish := a.beginDialog(ctx)
+	defer finish()
+	chosen := pickImageFolder(dctx, initialDir)
+	if chosen == "" {
+		return map[string]any{"ok": false, "cancelled": true}
+	}
+	newState, err := a.OpenFolder(chosen)
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	return map[string]any{"ok": true, "config": newState.FrontendConfig()}
+}
+
+func (a *AppContext) PromptAndLoadSubtitle(ctx context.Context) map[string]any {
 	st := a.GetState()
 	if st == nil {
 		return map[string]any{"ok": false, "error": "Nenhum vídeo carregado."}
@@ -128,7 +227,9 @@ func (a *AppContext) PromptAndLoadSubtitle() map[string]any {
 	}
 	defer a.dialogMu.Unlock()
 
-	chosen, hasPicker := pickSubtitleFile(filepath.Dir(st.mediaPath))
+	dctx, finish := a.beginDialog(ctx)
+	defer finish()
+	chosen, hasPicker := pickSubtitleFile(dctx, filepath.Dir(st.mediaPath))
 	if !hasPicker {
 		return map[string]any{"ok": false, "fallback": true}
 	}
@@ -143,9 +244,11 @@ func (a *AppContext) PromptAndLoadSubtitle() map[string]any {
 }
 
 func (a *AppContext) Cleanup() {
+	a.CancelDialog()
 	if st := a.GetState(); st != nil {
 		st.Cleanup()
 	}
+	a.bgWg.Wait()
 }
 
 type flushWriter struct {
@@ -161,7 +264,64 @@ func (fw flushWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func buildAudioEncodeArgs(channels int, codec string) []string {
+	var layout string
+	var outCh string
+	var bitrate string
+
+	switch {
+	case channels == 1:
+		layout = "mono"
+		outCh = "1"
+		if codec == "libopus" {
+			bitrate = "96k"
+		} else {
+			bitrate = "128k"
+		}
+	case channels >= 7:
+		layout = "7.1"
+		outCh = "8"
+		if codec == "libopus" {
+			bitrate = "448k"
+		} else {
+			bitrate = "512k"
+		}
+	case channels >= 3:
+		layout = "5.1"
+		outCh = "6"
+		if codec == "libopus" {
+			bitrate = "320k"
+		} else {
+			bitrate = "384k"
+		}
+	default:
+		layout = "stereo"
+		outCh = "2"
+		if codec == "libopus" {
+			bitrate = "160k"
+		} else {
+			bitrate = "192k"
+		}
+	}
+
+	af := "aformat=channel_layouts=" + layout
+	if codec == "aac" {
+		af = "aformat=sample_rates=48000|44100:channel_layouts=" + layout
+	}
+	return []string{"-af", af, "-ac", outCh, "-c:a", codec, "-b:a", bitrate}
+}
+
+type sessionLifecycle interface {
+	ClientConnected() bool
+	ClientDisconnected()
+	Done() <-chan struct{}
+}
+
 func makeHandler(app *AppContext) http.Handler {
+	return makeHandlerWithLifecycle(app, nil)
+}
+
+func makeHandlerWithLifecycle(app *AppContext, lc sessionLifecycle) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -191,7 +351,8 @@ func makeHandler(app *AppContext) http.Handler {
 		} else {
 			cfg = st.FrontendConfig()
 			title = cfg.Title
-			if !cfg.TranscodeMode {
+			isAV := st.mediaKind == "video" || st.mediaKind == "audio"
+			if isAV && !cfg.TranscodeMode {
 				useNativeAutoplay := cfg.InitialAudioIdx == nil ||
 					(cfg.NativeAudioIdx != nil && *cfg.InitialAudioIdx == *cfg.NativeAudioIdx)
 				videoAttrs = `src="/media" playsinline disablePictureInPicture`
@@ -204,6 +365,10 @@ func makeHandler(app *AppContext) http.Handler {
 			}
 		}
 
+		cfg.Window = DefaultWindowConfig.normalized()
+		if lc != nil {
+			cfg.DaemonMode = true
+		}
 		cfgBytes, _ := json.Marshal(cfg)
 		cfgJSON := strings.ReplaceAll(string(cfgBytes), "</", `<\/`)
 
@@ -237,13 +402,46 @@ func makeHandler(app *AppContext) http.Handler {
 		http.ServeContent(w, r, filepath.Base(st.mediaPath), fi.ModTime(), f)
 	})
 
+	mux.HandleFunc("/image/", func(w http.ResponseWriter, r *http.Request) {
+		st := app.GetState()
+		if st == nil || st.mediaKind != "image" {
+			http.NotFound(w, r)
+			return
+		}
+		idxStr := strings.TrimPrefix(r.URL.Path, "/image/")
+		idx, err := strconv.Atoi(idxStr)
+		if err != nil {
+			http.Error(w, "bad index", http.StatusBadRequest)
+			return
+		}
+		imgPath, imgMime, ok := st.GetImagePath(idx)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		f, err := os.Open(imgPath)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", imgMime)
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		http.ServeContent(w, r, filepath.Base(imgPath), fi.ModTime(), f)
+	})
+
 	mux.HandleFunc("/stream", func(w http.ResponseWriter, r *http.Request) {
 		st := app.GetState()
 		if st == nil {
 			http.NotFound(w, r)
 			return
 		}
-		ffmpegPath, err := exec.LookPath("ffmpeg")
+		ffmpegPath, err := lookPathCached("ffmpeg")
 		if err != nil {
 			http.Error(w, "ffmpeg not found", http.StatusServiceUnavailable)
 			return
@@ -277,13 +475,14 @@ func makeHandler(app *AppContext) http.Handler {
 			audioIdx = &chosen
 		}
 
+		tc := st.getTranscodeSnapshot()
 		args := []string{"-hide_banner", "-loglevel", "error"}
-		if st.hasVideo && !st.canCopyVideo && st.vaapiDevice != "" {
+		if st.hasVideo && !tc.canCopyVideo && tc.vaapiDevice != "" {
 			args = append(args,
-				"-init_hw_device", "vaapi=va:"+st.vaapiDevice,
+				"-init_hw_device", "vaapi=va:"+tc.vaapiDevice,
 				"-filter_hw_device", "va",
 			)
-			if st.useVaapiHwdec {
+			if tc.useVaapiHwdec {
 				args = append(args,
 					"-hwaccel", "vaapi",
 					"-hwaccel_device", "va",
@@ -297,7 +496,7 @@ func makeHandler(app *AppContext) http.Handler {
 		args = append(args, "-i", st.mediaPath)
 
 		if st.hasVideo {
-			args = append(args, "-map", "0:v:0")
+			args = append(args, "-map", fmt.Sprintf("0:v:%d", st.videoStreamIdx))
 		}
 		if audioIdx != nil {
 			args = append(args, "-map", fmt.Sprintf("0:a:%d", *audioIdx))
@@ -305,15 +504,15 @@ func makeHandler(app *AppContext) http.Handler {
 		args = append(args, "-sn", "-dn")
 
 		if st.hasVideo {
-			if st.canCopyVideo {
+			if tc.canCopyVideo {
 				args = append(args, "-c:v", "copy")
-			} else if st.vaapiDevice != "" {
+			} else if tc.vaapiDevice != "" {
 				vf := "format=nv12,hwupload,scale_vaapi=w=trunc(iw/2)*2:h=trunc(ih/2)*2:format=nv12"
-				if st.useVaapiHwdec {
+				if tc.useVaapiHwdec {
 					vf = "format=nv12|vaapi,hwupload,scale_vaapi=w=trunc(iw/2)*2:h=trunc(ih/2)*2:format=nv12"
 				}
 				args = append(args, "-vf", vf, "-c:v", "h264_vaapi")
-				if st.vaapiLowPower {
+				if tc.vaapiLowPower {
 					args = append(args, "-low_power", "1")
 				}
 				args = append(args, "-qp", "22", "-g", "60")
@@ -327,14 +526,14 @@ func makeHandler(app *AppContext) http.Handler {
 		}
 
 		if audioIdx != nil {
-			outCh := "2"
+			trackCh := 2
 			for _, t := range st.audioTracks {
-				if t.Index == *audioIdx && t.Channels == 1 {
-					outCh = "1"
+				if t.Index == *audioIdx && t.Channels > 0 {
+					trackCh = t.Channels
 					break
 				}
 			}
-			args = append(args, "-ac", outCh, "-c:a", "aac", "-b:a", "192k")
+			args = append(args, buildAudioEncodeArgs(trackCh, "aac")...)
 		} else {
 			args = append(args, "-an")
 		}
@@ -384,7 +583,7 @@ func makeHandler(app *AppContext) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		ffmpegPath, err := exec.LookPath("ffmpeg")
+		ffmpegPath, err := lookPathCached("ffmpeg")
 		if err != nil {
 			http.Error(w, "ffmpeg not found", http.StatusServiceUnavailable)
 			return
@@ -414,10 +613,6 @@ func makeHandler(app *AppContext) http.Handler {
 		}
 		sid, _ := strconv.Atoi(q.Get("sid"))
 
-		outCh := "2"
-		if track.Channels == 1 {
-			outCh = "1"
-		}
 		args := []string{"-hide_banner", "-loglevel", "error"}
 		if startT > 0.001 {
 			args = append(args, "-ss", fmt.Sprintf("%.3f", startT))
@@ -426,8 +621,9 @@ func makeHandler(app *AppContext) http.Handler {
 			"-i", st.mediaPath,
 			"-map", fmt.Sprintf("0:a:%d", idx),
 			"-vn", "-sn", "-dn",
-			"-ac", outCh,
-			"-c:a", "libopus", "-b:a", "160k",
+		)
+		args = append(args, buildAudioEncodeArgs(track.Channels, "libopus")...)
+		args = append(args,
 			"-f", "webm",
 			"-cluster_time_limit", "200",
 			"-flush_packets", "1",
@@ -467,7 +663,7 @@ func makeHandler(app *AppContext) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		res := app.PromptAndLoadSubtitle()
+		res := app.PromptAndLoadSubtitle(r.Context())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(res)
@@ -541,7 +737,7 @@ func makeHandler(app *AppContext) http.Handler {
 			return
 		}
 		st := app.GetState()
-		if st == nil || st.stateStore == nil {
+		if st == nil || st.stateStore == nil || st.mediaKind == "image" {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -559,15 +755,79 @@ func makeHandler(app *AppContext) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	mux.HandleFunc("/fallback-transcode", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		st := app.GetState()
+		if st == nil {
+			http.NotFound(w, r)
+			return
+		}
+		ok, badge, dur := st.EnableFallbackTranscode()
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":             ok,
+			"transcodeBadge": badge,
+			"duration":       dur,
+		})
+	})
+
 	mux.HandleFunc("/open", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		res := app.PromptAndOpen()
+		res := app.PromptAndOpen(r.Context())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(res)
+	})
+
+	mux.HandleFunc("/open-folder", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		res := app.PromptAndOpenFolder(r.Context())
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(res)
+	})
+
+	mux.HandleFunc("/dialog/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		app.CancelDialog()
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
+		if lc == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if !lc.ClientConnected() {
+			http.Error(w, "session closed", http.StatusGone)
+			return
+		}
+		defer lc.ClientDisconnected()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Connection", "keep-alive")
+		_, _ = io.WriteString(w, ": ok\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-lc.Done():
+		}
 	})
 
 	return mux

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -23,51 +22,28 @@ func getConfigDir() string {
 	return dir
 }
 
-func resetChromeWindowPlacement(profileDir string) {
-	prefsPath := filepath.Join(profileDir, "Default", "Preferences")
-	raw, err := os.ReadFile(prefsPath)
+func acquirePersistentChromeProfile(configDir string) (string, *os.File, error) {
+	persistent := filepath.Join(configDir, "chrome-profile")
+	if err := os.MkdirAll(persistent, 0o755); err != nil {
+		return "", nil, err
+	}
+	lockPath := filepath.Join(configDir, "profile.lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return
+		return "", nil, err
 	}
-	var data map[string]any
-	if json.Unmarshal(raw, &data) != nil {
-		return
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return "", nil, err
 	}
-	browser, ok := data["browser"].(map[string]any)
-	if !ok {
-		return
-	}
-	removed := false
-	for k := range browser {
-		if strings.HasPrefix(k, "window_placement") {
-			delete(browser, k)
-			removed = true
-		}
-	}
-	if !removed {
-		return
-	}
-	encoded, err := json.Marshal(data)
-	if err != nil {
-		return
-	}
-	tmpPath := fmt.Sprintf("%s.tmp.%d", prefsPath, os.Getpid())
-	if os.WriteFile(tmpPath, encoded, 0o600) == nil {
-		_ = os.Rename(tmpPath, prefsPath)
-	}
+	return persistent, f, nil
 }
 
 func acquireChromeProfile(configDir, fallbackProfileDir string) (string, *os.File) {
-	persistent := filepath.Join(configDir, "chrome-profile")
-	_ = os.MkdirAll(persistent, 0o755)
-	lockPath := filepath.Join(configDir, "profile.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err == nil {
-		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
-			return persistent, f
-		}
-		_ = f.Close()
+	if persistent, f, err := acquirePersistentChromeProfile(configDir); err == nil {
+		return persistent, f
 	}
+	persistent := filepath.Join(configDir, "chrome-profile")
 	srcPrefs := filepath.Join(persistent, "Default", "Preferences")
 	if raw, err := os.ReadFile(srcPrefs); err == nil {
 		dstDefault := filepath.Join(fallbackProfileDir, "Default")
@@ -114,6 +90,11 @@ type StateStore struct {
 	statePath string
 	lockPath  string
 	mu        sync.Mutex
+
+	cacheValid bool
+	cacheMod   time.Time
+	cacheSize  int64
+	cacheState PersistedState
 }
 
 func NewStateStore(configDir string) *StateStore {
@@ -124,16 +105,52 @@ func NewStateStore(configDir string) *StateStore {
 	}
 }
 
+func clonePersistedState(ps PersistedState) PersistedState {
+	cp := PersistedState{
+		Global: ps.Global,
+		Files:  make(map[string]FileEntry, len(ps.Files)),
+	}
+	if ps.Global.Volume != nil {
+		v := *ps.Global.Volume
+		cp.Global.Volume = &v
+	}
+	if ps.Global.Muted != nil {
+		m := *ps.Global.Muted
+		cp.Global.Muted = &m
+	}
+	for k, e := range ps.Files {
+		if e.AudioIdx != nil {
+			a := *e.AudioIdx
+			e.AudioIdx = &a
+		}
+		cp.Files[k] = e
+	}
+	return cp
+}
+
 func (s *StateStore) readUnlocked() PersistedState {
 	ps := PersistedState{Files: make(map[string]FileEntry)}
+	fi, err := os.Stat(s.statePath)
+	if err != nil {
+		s.cacheValid = false
+		return ps
+	}
+	if s.cacheValid && fi.Size() == s.cacheSize && fi.ModTime().Equal(s.cacheMod) {
+		return clonePersistedState(s.cacheState)
+	}
 	raw, err := os.ReadFile(s.statePath)
 	if err != nil {
+		s.cacheValid = false
 		return ps
 	}
 	_ = json.Unmarshal(raw, &ps)
 	if ps.Files == nil {
 		ps.Files = make(map[string]FileEntry)
 	}
+	s.cacheValid = true
+	s.cacheMod = fi.ModTime()
+	s.cacheSize = fi.Size()
+	s.cacheState = clonePersistedState(ps)
 	return ps
 }
 
@@ -144,8 +161,17 @@ func (s *StateStore) writeUnlocked(ps PersistedState) {
 	}
 	tmpPath := fmt.Sprintf("%s.tmp.%d", s.statePath, os.Getpid())
 	if os.WriteFile(tmpPath, encoded, 0o600) == nil {
-		_ = os.Rename(tmpPath, s.statePath)
+		if os.Rename(tmpPath, s.statePath) == nil {
+			if fi, err := os.Stat(s.statePath); err == nil {
+				s.cacheValid = true
+				s.cacheMod = fi.ModTime()
+				s.cacheSize = fi.Size()
+				s.cacheState = clonePersistedState(ps)
+				return
+			}
+		}
 	}
+	s.cacheValid = false
 }
 
 func (s *StateStore) withFileLock(exclusive bool, fn func()) {
@@ -191,6 +217,9 @@ func (s *StateStore) SaveLastDir(dir string) {
 	}
 	s.withFileLock(true, func() {
 		ps := s.readUnlocked()
+		if ps.Global.LastDir == dir {
+			return
+		}
 		ps.Global.LastDir = dir
 		s.writeUnlocked(ps)
 	})

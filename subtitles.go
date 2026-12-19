@@ -71,7 +71,7 @@ func convertSubtitleBytesToVtt(raw []byte, ext string, outVttPath string) bool {
 		return os.WriteFile(outVttPath, []byte(srtToVtt(text)), 0o600) == nil
 	}
 
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := lookPathCached("ffmpeg")
 	if err == nil {
 		tmpIn := outVttPath + ext
 		if err := os.WriteFile(tmpIn, []byte(text), 0o600); err == nil {

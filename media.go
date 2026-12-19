@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 func isDeviceAccessible(path string) bool {
@@ -58,7 +60,7 @@ func detectVaapiEncoder(store *StateStore) (string, bool) {
 		}
 	}
 
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := lookPathCached("ffmpeg")
 	if err != nil {
 		return "", false
 	}
@@ -129,22 +131,38 @@ type SubtitleTrack struct {
 	URL       string `json:"url"`
 }
 
+type ImageItem struct {
+	Index int    `json:"index"`
+	Name  string `json:"name"`
+	IsGif bool   `json:"isGif,omitempty"`
+	URL   string `json:"url"`
+}
+
 type FrontendConfig struct {
-	HasMedia        bool            `json:"hasMedia"`
-	Title           string          `json:"title"`
-	IsAudio         bool            `json:"isAudio"`
-	TranscodeMode   bool            `json:"transcodeMode"`
-	TranscodeBadge  string          `json:"transcodeBadge"`
-	Duration        float64         `json:"duration"`
-	ResumePosition  float64         `json:"resumePosition"`
-	SavedVolume     float64         `json:"savedVolume"`
-	SavedMuted      bool            `json:"savedMuted"`
-	AudioTracks     []AudioTrack    `json:"audioTracks"`
-	NativeAudioIdx  *int            `json:"nativeAudioIdx"`
-	InitialAudioIdx *int            `json:"initialAudioIdx"`
-	SubtitleTracks  []SubtitleTrack `json:"subtitleTracks"`
-	InitialSubID    *int            `json:"initialSubId"`
-	PreferredSubID  *int            `json:"preferredSubId"`
+	HasMedia          bool            `json:"hasMedia"`
+	MediaKind         string          `json:"mediaKind"`
+	Title             string          `json:"title"`
+	IsAudio           bool            `json:"isAudio"`
+	TranscodeMode     bool            `json:"transcodeMode"`
+	TranscodeBadge    string          `json:"transcodeBadge"`
+	Duration          float64         `json:"duration"`
+	ResumePosition    float64         `json:"resumePosition"`
+	SavedVolume       float64         `json:"savedVolume"`
+	SavedMuted        bool            `json:"savedMuted"`
+	AudioTracks       []AudioTrack    `json:"audioTracks"`
+	NativeAudioIdx    *int            `json:"nativeAudioIdx"`
+	InitialAudioIdx   *int            `json:"initialAudioIdx"`
+	SubtitleTracks    []SubtitleTrack `json:"subtitleTracks"`
+	InitialSubID      *int            `json:"initialSubId"`
+	PreferredSubID    *int            `json:"preferredSubId"`
+	Keyframes         []float64       `json:"keyframes,omitempty"`
+	Images            []ImageItem     `json:"images,omitempty"`
+	InitialImageIdx   int             `json:"initialImageIdx,omitempty"`
+	FolderName        string          `json:"folderName,omitempty"`
+	AutoSlideshow     bool            `json:"autoSlideshow,omitempty"`
+	SlideshowInterval int             `json:"slideshowInterval,omitempty"`
+	DaemonMode        bool            `json:"daemonMode,omitempty"`
+	Window            WindowConfig    `json:"window"`
 }
 
 type ffprobeOutput struct {
@@ -171,17 +189,27 @@ type MediaState struct {
 	mediaPath     string
 	fileKey       string
 	mediaMime     string
+	mediaKind     string
 	ext           string
 	isAudio       bool
 	workDir       string
 	stateStore    *StateStore
 	resumeEnabled bool
 
-	duration    float64
-	hasVideo    bool
-	videoCodec  string
-	videoPixFmt string
+	imagePaths    []string
+	images        []ImageItem
+	initialImgIdx int
+	folderName    string
+	autoSlideshow bool
 
+	duration       float64
+	hasVideo       bool
+	videoStreamIdx int
+	videoCodec     string
+	videoPixFmt    string
+	keyframes      []float64
+
+	transcodeMu    sync.RWMutex
 	transcodeMode  bool
 	canCopyVideo   bool
 	vaapiDevice    string
@@ -207,10 +235,188 @@ type MediaState struct {
 	embeddedReady  chan struct{}
 
 	procMu        sync.Mutex
-	streamCancels map[activeStreamKey][]context.CancelFunc
+	streamCancels map[activeStreamKey]map[int]context.CancelFunc
 	allCancels    map[int]context.CancelFunc
 	cancelSeq     int
 	closed        bool
+	bgWg          sync.WaitGroup
+}
+
+func mimeForPath(p string) string {
+	ext := strings.ToLower(filepath.Ext(p))
+	if m := mimeOverrides[ext]; m != "" {
+		return m
+	}
+	if m := mime.TypeByExtension(ext); m != "" {
+		return m
+	}
+	return "application/octet-stream"
+}
+
+func naturalLess(a, b string) bool {
+	ra := []rune(a)
+	rb := []rune(b)
+	ia, ib := 0, 0
+	for ia < len(ra) && ib < len(rb) {
+		da := unicode.IsDigit(ra[ia])
+		db := unicode.IsDigit(rb[ib])
+		if da && db {
+			za := ia
+			for za < len(ra) && ra[za] == '0' {
+				za++
+			}
+			ea := za
+			for ea < len(ra) && unicode.IsDigit(ra[ea]) {
+				ea++
+			}
+
+			zb := ib
+			for zb < len(rb) && rb[zb] == '0' {
+				zb++
+			}
+			eb := zb
+			for eb < len(rb) && unicode.IsDigit(rb[eb]) {
+				eb++
+			}
+
+			la, lb := ea-za, eb-zb
+			if la != lb {
+				return la < lb
+			}
+			for k := 0; k < la; k++ {
+				if ra[za+k] != rb[zb+k] {
+					return ra[za+k] < rb[zb+k]
+				}
+			}
+			// Same numeric value: fewer leading zeros first
+			if (za - ia) != (zb - ib) {
+				return (za - ia) < (zb - ib)
+			}
+			ia, ib = ea, eb
+			continue
+		}
+		la := unicode.ToLower(ra[ia])
+		lb := unicode.ToLower(rb[ib])
+		if la != lb {
+			return la < lb
+		}
+		ia++
+		ib++
+	}
+	if len(ra) != len(rb) {
+		return len(ra) < len(rb)
+	}
+	return a < b
+}
+
+func hasAnyImageInDir(dirPath string) bool {
+	f, err := os.Open(dirPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	for {
+		entries, err := f.ReadDir(64)
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			if isImageExt(filepath.Ext(name)) {
+				return true
+			}
+		}
+		if err != nil {
+			return false
+		}
+	}
+}
+
+func scanFolderImages(dirPath string) []string {
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		if !isImageExt(filepath.Ext(name)) {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		return naturalLess(names[i], names[j])
+	})
+	paths := make([]string, 0, len(names))
+	for _, name := range names {
+		abs, err := filepath.Abs(filepath.Join(dirPath, name))
+		if err != nil {
+			abs = filepath.Join(dirPath, name)
+		}
+		paths = append(paths, abs)
+	}
+	return paths
+}
+
+func buildImageItems(paths []string) []ImageItem {
+	items := make([]ImageItem, 0, len(paths))
+	for i, p := range paths {
+		ext := strings.ToLower(filepath.Ext(p))
+		items = append(items, ImageItem{
+			Index: i,
+			Name:  filepath.Base(p),
+			IsGif: ext == ".gif",
+			URL:   fmt.Sprintf("/image/%d", i),
+		})
+	}
+	return items
+}
+
+func NewImageFolderState(dirPath string, workDir string, store *StateStore) (*MediaState, error) {
+	absDir, err := filepath.Abs(dirPath)
+	if err != nil {
+		absDir = dirPath
+	}
+	paths := scanFolderImages(absDir)
+	if len(paths) == 0 {
+		return nil, errors.New("Nenhuma imagem encontrada nesta pasta.")
+	}
+	first := paths[0]
+	ext := strings.ToLower(filepath.Ext(first))
+	st := &MediaState{
+		mediaPath:      first,
+		fileKey:        first,
+		mediaMime:      mimeForPath(first),
+		mediaKind:      "image",
+		ext:            ext,
+		workDir:        workDir,
+		stateStore:     store,
+		resumeEnabled:  false,
+		savedVolume:    1.0,
+		audioTracks:    []AudioTrack{},
+		subtitleTracks: []SubtitleTrack{},
+		subtitleFiles:  make(map[int]string),
+		embeddedReady:  make(chan struct{}),
+		streamCancels:  make(map[activeStreamKey]map[int]context.CancelFunc),
+		allCancels:     make(map[int]context.CancelFunc),
+		imagePaths:     paths,
+		images:         buildImageItems(paths),
+		initialImgIdx:  0,
+		folderName:     filepath.Base(absDir),
+		autoSlideshow:  true,
+	}
+	close(st.embeddedReady)
+	return st, nil
 }
 
 func NewMediaState(mediaPath, mediaMime string, extraSubs []string, workDir string, store *StateStore, resume bool) *MediaState {
@@ -218,32 +424,107 @@ func NewMediaState(mediaPath, mediaMime string, extraSubs []string, workDir stri
 	if err != nil {
 		realKey = mediaPath
 	}
+	ext := strings.ToLower(filepath.Ext(mediaPath))
+	kind := "video"
+	isAud := false
+	switch {
+	case isImageExt(ext):
+		kind = "image"
+	case strings.HasPrefix(mediaMime, "audio/"):
+		kind = "audio"
+		isAud = true
+	}
+
 	st := &MediaState{
 		mediaPath:      mediaPath,
 		fileKey:        realKey,
 		mediaMime:      mediaMime,
-		ext:            strings.ToLower(filepath.Ext(mediaPath)),
-		isAudio:        strings.HasPrefix(mediaMime, "audio/"),
+		mediaKind:      kind,
+		ext:            ext,
+		isAudio:        isAud,
 		workDir:        workDir,
 		stateStore:     store,
-		resumeEnabled:  resume,
+		resumeEnabled:  resume && kind != "image",
 		savedVolume:    1.0,
 		audioTracks:    []AudioTrack{},
 		subtitleTracks: []SubtitleTrack{},
 		subtitleFiles:  make(map[int]string),
 		embeddedReady:  make(chan struct{}),
-		streamCancels:  make(map[activeStreamKey][]context.CancelFunc),
+		streamCancels:  make(map[activeStreamKey]map[int]context.CancelFunc),
 		allCancels:     make(map[int]context.CancelFunc),
 	}
 
-	st.loadSavedState()
+	if kind == "image" {
+		dir := filepath.Dir(mediaPath)
+		paths := scanFolderImages(dir)
+		foundIdx := -1
+		for i, p := range paths {
+			if p == mediaPath {
+				foundIdx = i
+				break
+			}
+		}
+		if foundIdx == -1 {
+			// Include hidden or edge-case opened file
+			paths = append([]string{mediaPath}, paths...)
+			foundIdx = 0
+		}
+		st.imagePaths = paths
+		st.images = buildImageItems(paths)
+		st.initialImgIdx = foundIdx
+		st.folderName = filepath.Base(dir)
+		close(st.embeddedReady)
+		return st
+	}
+
+	// Parallelize independent I/O and probing tasks on video/audio startup
+	var wg sync.WaitGroup
+	var extSubs []preparedExtSub
+	var prefetchedKeyframes []float64
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		st.loadSavedState()
+	}()
+	go func() {
+		defer wg.Done()
+		extSubs = prepareExternalSubtitles(st.mediaPath, extraSubs, st.workDir)
+	}()
+
+	isMP4Family := st.ext == ".mp4" || st.ext == ".m4v" || st.ext == ".mov"
+	if isMP4Family {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			prefetchedKeyframes = extractMP4Keyframes(st.mediaPath, 0)
+		}()
+	}
+
 	st.probeMedia()
+	wg.Wait()
+
 	st.configureTranscode()
-	st.loadExternalSubtitles(extraSubs)
+	if !st.transcodeMode && st.hasVideo && isMP4Family {
+		if st.videoStreamIdx == 0 {
+			st.keyframes = prefetchedKeyframes
+		} else {
+			st.keyframes = extractMP4Keyframes(st.mediaPath, st.videoStreamIdx)
+		}
+	}
+	st.attachExternalSubtitles(extSubs)
 	st.chooseInitialSubtitles()
 	st.applySavedState()
 	st.startEmbeddedSubExtraction()
 	return st
+}
+
+func (m *MediaState) GetImagePath(idx int) (string, string, bool) {
+	if idx < 0 || idx >= len(m.imagePaths) {
+		return "", "", false
+	}
+	p := m.imagePaths[idx]
+	return p, mimeForPath(p), true
 }
 
 func (m *MediaState) loadSavedState() {
@@ -267,7 +548,7 @@ func (m *MediaState) loadSavedState() {
 }
 
 func (m *MediaState) probeMedia() {
-	ffprobePath, err := exec.LookPath("ffprobe")
+	ffprobePath, err := lookPathCached("ffprobe")
 	if err != nil {
 		return
 	}
@@ -275,8 +556,7 @@ func (m *MediaState) probeMedia() {
 		ffprobePath,
 		"-v", "quiet",
 		"-print_format", "json",
-		"-show_format",
-		"-show_streams",
+		"-show_entries", "format=duration:stream=codec_type,codec_name,pix_fmt,channels,duration:stream_tags:stream_disposition=default,forced,attached_pic",
 		m.mediaPath,
 	).Output()
 	if err != nil {
@@ -291,6 +571,7 @@ func (m *MediaState) probeMedia() {
 		m.duration = d
 	}
 
+	videoIdx := 0
 	audioIdx := 0
 	subIdx := 0
 
@@ -311,6 +592,7 @@ func (m *MediaState) probeMedia() {
 		case "video":
 			if !isAttachedPic && !m.hasVideo {
 				m.hasVideo = true
+				m.videoStreamIdx = videoIdx
 				m.videoCodec = codec
 				m.videoPixFmt = strings.ToLower(s.PixFmt)
 				if m.duration <= 0 {
@@ -319,6 +601,7 @@ func (m *MediaState) probeMedia() {
 					}
 				}
 			}
+			videoIdx++
 
 		case "audio":
 			ch := s.Channels
@@ -416,6 +699,7 @@ func (m *MediaState) probeMedia() {
 
 	if m.hasVideo {
 		m.isAudio = false
+		m.mediaKind = "video"
 	}
 
 	if len(m.audioTracks) > 0 {
@@ -443,51 +727,119 @@ func (m *MediaState) probeMedia() {
 	}
 }
 
+type transcodeSnapshot struct {
+	transcodeMode bool
+	canCopyVideo  bool
+	vaapiDevice   string
+	vaapiLowPower bool
+	useVaapiHwdec bool
+	badge         string
+}
+
+func (m *MediaState) getTranscodeSnapshot() transcodeSnapshot {
+	m.transcodeMu.RLock()
+	defer m.transcodeMu.RUnlock()
+	return transcodeSnapshot{
+		transcodeMode: m.transcodeMode,
+		canCopyVideo:  m.canCopyVideo,
+		vaapiDevice:   m.vaapiDevice,
+		vaapiLowPower: m.vaapiLowPower,
+		useVaapiHwdec: m.useVaapiHwdec,
+		badge:         m.transcodeBadge,
+	}
+}
+
+func (m *MediaState) setupVideoEncoderLocked() {
+	dev, lowPower := detectVaapiEncoder(m.stateStore)
+	if dev != "" {
+		m.vaapiDevice = dev
+		m.vaapiLowPower = lowPower
+		m.useVaapiHwdec = vaapiHwdecCodecs[m.videoCodec]
+		m.transcodeBadge = "GPU VAAPI"
+	} else {
+		m.vaapiDevice = ""
+		m.vaapiLowPower = false
+		m.useVaapiHwdec = false
+		m.transcodeBadge = "CPU"
+	}
+}
+
 func (m *MediaState) configureTranscode() {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
+	if _, err := lookPathCached("ffmpeg"); err != nil {
 		return
 	}
 	containerNative := chromeNativeContainers[m.ext]
 
+	m.transcodeMu.Lock()
+	defer m.transcodeMu.Unlock()
+
 	if m.hasVideo {
-		h26410Bit := m.videoCodec == "h264" && strings.Contains(m.videoPixFmt, "10")
-		videoNative := chromeNativeVideoCodecs[m.videoCodec] && !h26410Bit
+		h264HighBit := m.videoCodec == "h264" && (strings.Contains(m.videoPixFmt, "10") || strings.Contains(m.videoPixFmt, "12"))
+		hevcUnsafe := m.videoCodec == "hevc" && (!isStandard8Bit420(m.videoPixFmt) || m.ext == ".mkv")
+		videoNative := chromeNativeVideoCodecs[m.videoCodec] && !h264HighBit && !hevcUnsafe
 		if containerNative && videoNative {
 			return
 		}
 		m.transcodeMode = true
-		if m.videoCodec == "h264" && (m.videoPixFmt == "" || m.videoPixFmt == "yuv420p" || m.videoPixFmt == "nv12" || m.videoPixFmt == "yuvj420p") {
+		if m.videoCodec == "h264" && isStandard8Bit420(m.videoPixFmt) {
 			m.canCopyVideo = true
 			m.transcodeBadge = "REMUX"
 			return
 		}
-		dev, lowPower := detectVaapiEncoder(m.stateStore)
-		if dev != "" {
-			m.vaapiDevice = dev
-			m.vaapiLowPower = lowPower
-			m.useVaapiHwdec = vaapiHwdecCodecs[m.videoCodec]
-			m.transcodeBadge = "GPU VAAPI"
-		} else {
-			m.transcodeBadge = "CPU"
+		m.setupVideoEncoderLocked()
+	} else if len(m.audioTracks) > 0 {
+		nativeAudio := len(m.audioTracks) == 1 && isNativeAudioContainerCodec(m.ext, m.audioTracks[0].Codec)
+		if !nativeAudio {
+			m.transcodeMode = true
+			m.transcodeBadge = "ÁUDIO"
 		}
-	} else if !containerNative && len(m.audioTracks) > 0 {
-		m.transcodeMode = true
-		m.transcodeBadge = "ÁUDIO"
 	}
 }
 
-func (m *MediaState) loadExternalSubtitles(extraSubs []string) {
-	mediaBase := filepath.Base(m.mediaPath)
+func (m *MediaState) EnableFallbackTranscode() (bool, string, float64) {
+	if _, err := lookPathCached("ffmpeg"); err != nil {
+		return false, "", m.duration
+	}
+
+	m.transcodeMu.Lock()
+	defer m.transcodeMu.Unlock()
+
+	if !m.transcodeMode {
+		m.transcodeMode = true
+		m.canCopyVideo = false
+		if m.hasVideo {
+			m.setupVideoEncoderLocked()
+		} else {
+			m.transcodeBadge = "ÁUDIO"
+		}
+	}
+	return true, m.transcodeBadge, m.duration
+}
+
+type preparedExtSub struct {
+	vttPath  string
+	key      string
+	source   string
+	language string
+	srclang  string
+	label    string
+	isCLI    bool
+}
+
+func prepareExternalSubtitles(mediaPath string, extraSubs []string, workDir string) []preparedExtSub {
+	mediaBase := filepath.Base(mediaPath)
 	videoStem := strings.TrimSuffix(mediaBase, filepath.Ext(mediaBase))
-	found := discoverExternalSubtitles(m.mediaPath, extraSubs)
-	for _, item := range found {
+	found := discoverExternalSubtitles(mediaPath, extraSubs)
+	if len(found) == 0 {
+		return nil
+	}
+	out := make([]preparedExtSub, 0, len(found))
+	for i, item := range found {
 		raw, err := os.ReadFile(item.path)
 		if err != nil {
 			continue
 		}
-		sid := m.nextSubID
-		m.nextSubID++
-		outVtt := filepath.Join(m.workDir, fmt.Sprintf("sub_%d.vtt", sid))
+		outVtt := filepath.Join(workDir, fmt.Sprintf("ext_sub_%d.vtt", i))
 		ext := strings.ToLower(filepath.Ext(item.path))
 		if !convertSubtitleBytesToVtt(raw, ext, outVtt) {
 			continue
@@ -497,14 +849,31 @@ func (m *MediaState) loadExternalSubtitles(extraSubs []string) {
 		if item.isCLI {
 			src = "cli"
 		}
-		m.subtitleFiles[sid] = outVtt
+		out = append(out, preparedExtSub{
+			vttPath:  outVtt,
+			key:      "external:" + filepath.Base(item.path),
+			source:   src,
+			language: langCode,
+			srclang:  srclang,
+			label:    label,
+			isCLI:    item.isCLI,
+		})
+	}
+	return out
+}
+
+func (m *MediaState) attachExternalSubtitles(subs []preparedExtSub) {
+	for _, item := range subs {
+		sid := m.nextSubID
+		m.nextSubID++
+		m.subtitleFiles[sid] = item.vttPath
 		m.subtitleTracks = append(m.subtitleTracks, SubtitleTrack{
 			ID:        sid,
-			Key:       "external:" + filepath.Base(item.path),
-			Source:    src,
-			Language:  langCode,
-			SrcLang:   srclang,
-			Label:     label,
+			Key:       item.key,
+			Source:    item.source,
+			Language:  item.language,
+			SrcLang:   item.srclang,
+			Label:     item.label,
 			Meta:      "Externa",
 			IsDefault: item.isCLI,
 			Supported: true,
@@ -637,13 +1006,15 @@ func (m *MediaState) startEmbeddedSubExtraction() {
 			embedded = append(embedded, s)
 		}
 	}
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := lookPathCached("ffmpeg")
 	if len(embedded) == 0 || err != nil {
 		close(m.embeddedReady)
 		return
 	}
 
+	m.bgWg.Add(1)
 	go func() {
+		defer m.bgWg.Done()
 		defer close(m.embeddedReady)
 		ctx, cancel := context.WithCancel(context.Background())
 		cid := m.registerCancel(cancel, "", 0)
@@ -794,7 +1165,10 @@ func (m *MediaState) registerCancel(cancel context.CancelFunc, kind string, sid 
 			}
 		}
 		key := activeStreamKey{kind: kind, sid: sid}
-		m.streamCancels[key] = append(m.streamCancels[key], cancel)
+		if m.streamCancels[key] == nil {
+			m.streamCancels[key] = make(map[int]context.CancelFunc)
+		}
+		m.streamCancels[key][id] = cancel
 	}
 	return id
 }
@@ -805,8 +1179,11 @@ func (m *MediaState) unregisterCancel(id int, kind string, sid int) {
 	delete(m.allCancels, id)
 	if kind != "" {
 		key := activeStreamKey{kind: kind, sid: sid}
-		if len(m.streamCancels[key]) <= 1 {
-			delete(m.streamCancels, key)
+		if cancels, ok := m.streamCancels[key]; ok {
+			delete(cancels, id)
+			if len(cancels) == 0 {
+				delete(m.streamCancels, key)
+			}
 		}
 	}
 }
@@ -819,11 +1196,16 @@ func (m *MediaState) Cleanup() {
 		cancels = append(cancels, c)
 	}
 	m.allCancels = make(map[int]context.CancelFunc)
-	m.streamCancels = make(map[activeStreamKey][]context.CancelFunc)
+	m.streamCancels = make(map[activeStreamKey]map[int]context.CancelFunc)
+	workDir := m.workDir
 	m.procMu.Unlock()
 
 	for _, c := range cancels {
 		c()
+	}
+	m.bgWg.Wait()
+	if workDir != "" {
+		_ = os.RemoveAll(workDir)
 	}
 }
 
@@ -833,12 +1215,15 @@ func (m *MediaState) FrontendConfig() FrontendConfig {
 	copy(subs, m.subtitleTracks)
 	m.subMu.Unlock()
 
-	return FrontendConfig{
+	tc := m.getTranscodeSnapshot()
+
+	cfg := FrontendConfig{
 		HasMedia:        true,
+		MediaKind:       m.mediaKind,
 		Title:           filepath.Base(m.mediaPath),
 		IsAudio:         m.isAudio,
-		TranscodeMode:   m.transcodeMode,
-		TranscodeBadge:  m.transcodeBadge,
+		TranscodeMode:   tc.transcodeMode,
+		TranscodeBadge:  tc.badge,
 		Duration:        m.duration,
 		ResumePosition:  m.resumePosition,
 		SavedVolume:     m.savedVolume,
@@ -849,5 +1234,14 @@ func (m *MediaState) FrontendConfig() FrontendConfig {
 		SubtitleTracks:  subs,
 		InitialSubID:    m.initialSubID,
 		PreferredSubID:  m.preferredSubID,
+		Keyframes:       m.keyframes,
 	}
+	if m.mediaKind == "image" {
+		cfg.Images = m.images
+		cfg.InitialImageIdx = m.initialImgIdx
+		cfg.FolderName = m.folderName
+		cfg.AutoSlideshow = m.autoSlideshow
+		cfg.SlideshowInterval = 5
+	}
+	return cfg
 }
