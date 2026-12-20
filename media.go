@@ -231,6 +231,14 @@ type MediaState struct {
 	subtitleFiles  map[int]string
 	initialSubID   *int
 	preferredSubID *int
+
+	frameMu    sync.Mutex
+	frameCache map[int64]cachedPreviewFrame
+	frameOrder []int64
+
+	scrubberMu    sync.Mutex
+	scrubber      *nativeScrubber
+	scrubberTried bool
 	nextSubID      int
 	embeddedReady  chan struct{}
 
@@ -516,6 +524,7 @@ func NewMediaState(mediaPath, mediaMime string, extraSubs []string, workDir stri
 	st.chooseInitialSubtitles()
 	st.applySavedState()
 	st.startEmbeddedSubExtraction()
+	st.warmNativeScrubber()
 	return st
 }
 
@@ -802,8 +811,6 @@ func (m *MediaState) EnableFallbackTranscode() (bool, string, float64) {
 	}
 
 	m.transcodeMu.Lock()
-	defer m.transcodeMu.Unlock()
-
 	if !m.transcodeMode {
 		m.transcodeMode = true
 		m.canCopyVideo = false
@@ -813,7 +820,12 @@ func (m *MediaState) EnableFallbackTranscode() (bool, string, float64) {
 			m.transcodeBadge = "ÁUDIO"
 		}
 	}
-	return true, m.transcodeBadge, m.duration
+	badge := m.transcodeBadge
+	m.transcodeMu.Unlock()
+	if m.hasVideo && !m.isAudio {
+		m.warmNativeScrubber()
+	}
+	return true, badge, m.duration
 }
 
 type preparedExtSub struct {
@@ -1204,6 +1216,15 @@ func (m *MediaState) Cleanup() {
 		c()
 	}
 	m.bgWg.Wait()
+
+	m.scrubberMu.Lock()
+	sc := m.scrubber
+	m.scrubber = nil
+	m.scrubberTried = true
+	m.scrubberMu.Unlock()
+	if sc != nil {
+		sc.Close()
+	}
 	if workDir != "" {
 		_ = os.RemoveAll(workDir)
 	}
@@ -1244,4 +1265,135 @@ func (m *MediaState) FrontendConfig() FrontendConfig {
 		cfg.SlideshowInterval = 5
 	}
 	return cfg
+}
+
+const maxCachedPreviewFrames = 128
+
+type cachedPreviewFrame struct {
+	data []byte
+	pts  float64
+}
+
+func (m *MediaState) GetCachedFrame(bucket int64) (cachedPreviewFrame, bool) {
+	m.frameMu.Lock()
+	defer m.frameMu.Unlock()
+	if m.frameCache == nil {
+		return cachedPreviewFrame{}, false
+	}
+	f, ok := m.frameCache[bucket]
+	if ok && len(m.frameOrder) > 1 && m.frameOrder[len(m.frameOrder)-1] != bucket {
+		for i, k := range m.frameOrder {
+			if k == bucket {
+				m.frameOrder = append(m.frameOrder[:i], m.frameOrder[i+1:]...)
+				m.frameOrder = append(m.frameOrder, bucket)
+				break
+			}
+		}
+	}
+	return f, ok
+}
+
+func (m *MediaState) PutCachedFrame(bucket int64, data []byte, pts float64) {
+	if len(data) == 0 {
+		return
+	}
+	m.frameMu.Lock()
+	defer m.frameMu.Unlock()
+	if m.frameCache == nil {
+		m.frameCache = make(map[int64]cachedPreviewFrame, maxCachedPreviewFrames)
+	}
+	entry := cachedPreviewFrame{data: data, pts: pts}
+	if _, exists := m.frameCache[bucket]; exists {
+		m.frameCache[bucket] = entry
+		for i, k := range m.frameOrder {
+			if k == bucket {
+				m.frameOrder = append(m.frameOrder[:i], m.frameOrder[i+1:]...)
+				m.frameOrder = append(m.frameOrder, bucket)
+				break
+			}
+		}
+		return
+	}
+	if len(m.frameOrder) >= maxCachedPreviewFrames {
+		oldest := m.frameOrder[0]
+		m.frameOrder = m.frameOrder[1:]
+		delete(m.frameCache, oldest)
+	}
+	m.frameCache[bucket] = entry
+	m.frameOrder = append(m.frameOrder, bucket)
+}
+
+const maxScrubPreviewWidth = 1920
+
+func (m *MediaState) resolveVaapiDeviceForScrub() string {
+	tc := m.getTranscodeSnapshot()
+	if tc.vaapiDevice != "" && tc.useVaapiHwdec {
+		return tc.vaapiDevice
+	}
+	if vaapiHwdecCodecs[m.videoCodec] {
+		if dev, _ := detectVaapiEncoder(m.stateStore); dev != "" {
+			return dev
+		}
+	}
+	return ""
+}
+
+func (m *MediaState) getOrOpenScrubber() *nativeScrubber {
+	m.scrubberMu.Lock()
+	defer m.scrubberMu.Unlock()
+	if m.scrubber != nil || m.scrubberTried {
+		return m.scrubber
+	}
+	m.procMu.Lock()
+	closed := m.closed
+	m.procMu.Unlock()
+	if closed {
+		m.scrubberTried = true
+		return nil
+	}
+
+	m.scrubberTried = true
+	vaapiDev := m.resolveVaapiDeviceForScrub()
+	m.scrubber = newNativeScrubber(m.mediaPath, m.videoStreamIdx, vaapiDev, maxScrubPreviewWidth)
+	return m.scrubber
+}
+
+func (m *MediaState) warmNativeScrubber() {
+	tc := m.getTranscodeSnapshot()
+	if !tc.transcodeMode || !m.hasVideo || m.isAudio || m.mediaKind == "image" {
+		return
+	}
+	m.procMu.Lock()
+	if m.closed {
+		m.procMu.Unlock()
+		return
+	}
+	m.bgWg.Add(1)
+	m.procMu.Unlock()
+
+	go func() {
+		defer m.bgWg.Done()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancelID := m.registerCancel(cancel, "", 0)
+		if cancelID == 0 {
+			return
+		}
+		defer m.unregisterCancel(cancelID, "", 0)
+		defer cancel()
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(150 * time.Millisecond):
+		}
+		_ = m.getOrOpenScrubber()
+	}()
+}
+
+func (m *MediaState) ExtractNativeFrame(targetSec float64, fastMode bool) ([]byte, float64, error) {
+	sc := m.getOrOpenScrubber()
+	if sc == nil {
+		return nil, targetSec, errors.New("native scrubber unavailable")
+	}
+	return sc.ExtractFrame(targetSec, fastMode)
 }

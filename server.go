@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed web/player.html
@@ -317,6 +320,129 @@ type sessionLifecycle interface {
 	Done() <-chan struct{}
 }
 
+func previewFrameRate(duration float64) float64 {
+	switch {
+	case duration > 0 && duration <= 120:
+		return 25.0 // 0.04s precision
+	case duration > 0 && duration <= 900:
+		return 12.0 // ~0.08s precision
+	default:
+		return 5.0 // 0.20s precision
+	}
+}
+
+func parseShowinfoPTS(stderr string, seekT, duration float64) float64 {
+	idx := strings.Index(stderr, "pts_time:")
+	if idx < 0 {
+		return seekT
+	}
+	s := stderr[idx+len("pts_time:"):]
+	end := 0
+	for end < len(s) {
+		c := s[end]
+		if (c >= '0' && c <= '9') || c == '.' || (end == 0 && c == '-') {
+			end++
+		} else {
+			break
+		}
+	}
+	if end == 0 {
+		return seekT
+	}
+	parsed, err := strconv.ParseFloat(s[:end], 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 {
+		return seekT
+	}
+	if duration > 0 && parsed > duration+1.0 {
+		return seekT
+	}
+	if math.Abs(parsed-seekT) > 30.0 {
+		return seekT
+	}
+	return parsed
+}
+
+func runFrameFFmpeg(ctx context.Context, ffmpegPath string, args []string, seekT, duration float64) ([]byte, float64, error) {
+	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil || stdout.Len() == 0 {
+		return nil, seekT, err
+	}
+	pts := parseShowinfoPTS(stderr.String(), seekT, duration)
+	return stdout.Bytes(), pts, nil
+}
+
+func extractPreviewFrame(ctx context.Context, ffmpegPath string, st *MediaState, seekT float64, fastMode bool) ([]byte, float64, error) {
+	tc := st.getTranscodeSnapshot()
+	vaapiDev := tc.vaapiDevice
+	useVaapi := vaapiDev != "" && tc.useVaapiHwdec
+	if !useVaapi && vaapiDev == "" && vaapiHwdecCodecs[st.videoCodec] {
+		if dev, _ := detectVaapiEncoder(st.stateStore); dev != "" {
+			vaapiDev = dev
+			useVaapi = true
+		}
+	}
+
+	// Prefer Intel GPU VAAPI hardware decode + GPU downscale for 4K / HEVC / 10-bit videos
+	if useVaapi {
+		args := []string{
+			"-hide_banner", "-loglevel", "info",
+			"-probesize", "65536", "-analyzeduration", "0",
+			"-hwaccel", "vaapi",
+			"-hwaccel_device", vaapiDev,
+			"-hwaccel_output_format", "vaapi",
+		}
+		if fastMode {
+			args = append(args, "-noaccurate_seek", "-copyts", "-skip_frame", "nokey")
+		}
+		args = append(args,
+			"-ss", fmt.Sprintf("%.3f", seekT),
+			"-i", st.mediaPath,
+			"-map", fmt.Sprintf("0:v:%d", st.videoStreamIdx),
+			"-frames:v", "1",
+			"-vf", "scale_vaapi=w='min(1920,iw)':h=-2:format=nv12,hwdownload,format=nv12,showinfo,format=yuvj420p",
+			"-f", "image2pipe",
+			"-vcodec", "mjpeg",
+			"-q:v", "3",
+			"-an", "-sn", "-dn",
+			"pipe:1",
+		)
+		if out, pts, err := runFrameFFmpeg(ctx, ffmpegPath, args, seekT, st.duration); err == nil && len(out) > 0 {
+			return out, pts, nil
+		}
+		if ctx.Err() != nil {
+			return nil, seekT, ctx.Err()
+		}
+	}
+
+	// CPU fallback (uses all threads + explicit yuvj420p conversion for 10-bit sources)
+	args := []string{
+		"-hide_banner", "-loglevel", "info",
+		"-probesize", "65536", "-analyzeduration", "0",
+		"-threads", "0",
+		"-flags2", "fast",
+	}
+	if fastMode {
+		args = append(args, "-noaccurate_seek", "-copyts", "-skip_frame", "nokey")
+	}
+	args = append(args,
+		"-ss", fmt.Sprintf("%.3f", seekT),
+		"-i", st.mediaPath,
+		"-map", fmt.Sprintf("0:v:%d", st.videoStreamIdx),
+		"-frames:v", "1",
+		"-vf", "scale='min(1920,iw)':-2:flags=fast_bilinear,showinfo,format=yuvj420p",
+		"-f", "image2pipe",
+		"-vcodec", "mjpeg",
+		"-q:v", "3",
+		"-an", "-sn", "-dn",
+		"pipe:1",
+	)
+	return runFrameFFmpeg(ctx, ffmpegPath, args, seekT, st.duration)
+}
+
 func makeHandler(app *AppContext) http.Handler {
 	return makeHandlerWithLifecycle(app, nil)
 }
@@ -435,6 +561,77 @@ func makeHandlerWithLifecycle(app *AppContext, lc sessionLifecycle) http.Handler
 		http.ServeContent(w, r, filepath.Base(imgPath), fi.ModTime(), f)
 	})
 
+	mux.HandleFunc("/frame", func(w http.ResponseWriter, r *http.Request) {
+		st := app.GetState()
+		if st == nil || !st.hasVideo || st.isAudio || st.mediaKind == "image" {
+			http.NotFound(w, r)
+			return
+		}
+
+		q := r.URL.Query()
+		t, _ := strconv.ParseFloat(q.Get("t"), 64)
+		if math.IsNaN(t) || math.IsInf(t, 0) || t < 0 {
+			t = 0
+		}
+		if st.duration > 0.25 && t > st.duration-0.1 {
+			t = st.duration - 0.1
+		}
+		fastMode := q.Get("fast") == "1"
+
+		rate := previewFrameRate(st.duration)
+		bucket := int64(math.Round(t * rate))
+		seekT := float64(bucket) / rate
+		cacheKey := bucket
+		if fastMode {
+			cacheKey = -(bucket + 1)
+		}
+		if cached, ok := st.GetCachedFrame(cacheKey); ok {
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Cache-Control", "private, max-age=300")
+			w.Header().Set("X-Frame-Time", fmt.Sprintf("%.3f", cached.pts))
+			_, _ = w.Write(cached.data)
+			return
+		}
+		if r.Context().Err() != nil {
+			return
+		}
+
+		var (
+			out []byte
+			pts float64
+			err error
+		)
+		// Fast path: persistent in-process C/FFmpeg VAAPI scrubber (~10-20ms at crisp 1080p!)
+		if out, pts, err = st.ExtractNativeFrame(seekT, fastMode); err != nil || len(out) == 0 {
+			ffmpegPath, lpErr := lookPathCached("ffmpeg")
+			if lpErr != nil {
+				http.Error(w, "ffmpeg not found", http.StatusServiceUnavailable)
+				return
+			}
+			timeout := 8 * time.Second
+			if fastMode {
+				timeout = 4 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), timeout)
+			defer cancel()
+
+			out, pts, err = extractPreviewFrame(ctx, ffmpegPath, st, seekT, fastMode)
+			if err != nil || len(out) == 0 {
+				if ctx.Err() != nil {
+					return
+				}
+				http.NotFound(w, r)
+				return
+			}
+		}
+
+		st.PutCachedFrame(cacheKey, out, pts)
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		w.Header().Set("X-Frame-Time", fmt.Sprintf("%.3f", pts))
+		_, _ = w.Write(out)
+	})
+
 	mux.HandleFunc("/stream", func(w http.ResponseWriter, r *http.Request) {
 		st := app.GetState()
 		if st == nil {
@@ -476,7 +673,7 @@ func makeHandlerWithLifecycle(app *AppContext, lc sessionLifecycle) http.Handler
 		}
 
 		tc := st.getTranscodeSnapshot()
-		args := []string{"-hide_banner", "-loglevel", "error"}
+		args := []string{"-hide_banner", "-loglevel", "error", "-probesize", "262144", "-analyzeduration", "200000"}
 		if st.hasVideo && !tc.canCopyVideo && tc.vaapiDevice != "" {
 			args = append(args,
 				"-init_hw_device", "vaapi=va:"+tc.vaapiDevice,
@@ -515,7 +712,7 @@ func makeHandlerWithLifecycle(app *AppContext, lc sessionLifecycle) http.Handler
 				if tc.vaapiLowPower {
 					args = append(args, "-low_power", "1")
 				}
-				args = append(args, "-qp", "22", "-g", "60")
+				args = append(args, "-bf", "0", "-qp", "22", "-g", "60")
 			} else {
 				args = append(args,
 					"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",

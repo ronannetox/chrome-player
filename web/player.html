@@ -4,23 +4,37 @@
 <meta charset="utf-8">
 <title>__TITLE__</title>
 <style>
+  :root {
+    --ui-font: "Adwaita Sans", "Cantarell", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --ui-size: 11pt;
+  }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
     width: 100%; height: 100%; background: #000; overflow: hidden;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: var(--ui-font);
+    font-size: var(--ui-size);
     user-select: none;
     outline: none;
   }
   body.hide-cursor, body.hide-cursor video, body.hide-cursor #image-stage { cursor: none; }
   video { width: 100%; height: 100%; object-fit: contain; outline: none; display: block; }
+  #scrub-preview {
+    position: fixed; inset: 0; z-index: 6;
+    width: 100%; height: 100%;
+    object-fit: contain;
+    background: #000;
+    display: none;
+    pointer-events: none;
+  }
+  #scrub-preview.visible { display: block; }
   #subtitle-overlay {
-    position: fixed; left: 50%; bottom: 82px; z-index: 25;
+    position: fixed; left: 50%; bottom: 112px; z-index: 25;
     transform: translateX(-50%);
     max-width: 84vw; padding: 0 16px;
     text-align: center; pointer-events: none;
     color: #fff;
-    font-family: "Segoe UI", Roboto, Arial, sans-serif;
-    font-size: clamp(17px, 2.35vw, 32px);
+    font-family: var(--ui-font);
+    font-size: clamp(18px, 2.35vw, 32px);
     font-weight: 500;
     line-height: 1.35;
     white-space: pre-line;
@@ -35,100 +49,108 @@
   }
   body.ui-hidden #subtitle-overlay { bottom: 34px; }
   #subtitle-overlay:empty { display: none; }
-  #audio-title {
+  #audio-stage {
     display: __AUDIO_DISPLAY__;
-    position: fixed; inset: 0; align-items: center; justify-content: center;
-    padding: 0 32px 64px; color: #e5e5e5; font: 500 20px/1.4 sans-serif;
-    text-align: center; pointer-events: none; word-break: break-word;
+    position: fixed; inset: 0; z-index: 8;
+    background: radial-gradient(ellipse at 50% 50%, #131a2a 0%, #090c14 56%, #000 100%);
+    pointer-events: none;
+    overflow: hidden;
+  }
+  #audio-viz {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    display: block;
+    pointer-events: none;
   }
   #osd {
-    position: fixed; top: 18px; left: 22px; padding: 7px 14px;
-    background: rgba(15, 15, 18, 0.82); color: #fff; font: 500 14px/1.3 sans-serif;
-    border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.12);
-    backdrop-filter: blur(8px);
+    position: fixed; top: 18px; left: 22px; padding: 10px 18px;
+    background: rgba(15, 15, 18, 0.84); color: #fff;
+    font: 600 12pt/1.3 var(--ui-font); font-variant-numeric: tabular-nums;
+    border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.13);
+    backdrop-filter: blur(10px);
     opacity: 0; transition: opacity 0.18s ease; pointer-events: none; z-index: 30;
     max-width: 60vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   #toolbar {
-    position: fixed; top: 16px; right: 18px; z-index: 40;
-    display: flex; align-items: center; gap: 6px;
-    padding: 5px 6px;
-    background: rgba(18, 18, 22, 0.78);
-    border: 1px solid rgba(255, 255, 255, 0.13);
-    border-radius: 10px;
-    backdrop-filter: blur(10px);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    position: fixed; top: 18px; right: 20px; z-index: 40;
+    display: flex; align-items: center; gap: 7px;
+    padding: 7px 9px;
+    background: rgba(18, 18, 22, 0.8);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 14px;
+    backdrop-filter: blur(12px);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.48);
     opacity: 1; transition: opacity 0.25s ease;
   }
   #toolbar.hidden { opacity: 0; pointer-events: none; }
   .ctrl-group { position: relative; display: flex; align-items: center; }
   .ctrl-btn {
-    display: inline-flex; align-items: center; gap: 6px;
-    height: 30px; padding: 0 10px;
-    background: transparent; color: #e6e6ea; border: none; border-radius: 7px;
-    font: 500 13px/1 sans-serif; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 8px;
+    height: 42px; padding: 0 14px;
+    background: transparent; color: #ececf0; border: none; border-radius: 10px;
+    font: 500 var(--ui-size)/1 var(--ui-font); cursor: pointer;
     transition: background 0.15s, color 0.15s;
   }
   .ctrl-btn:hover { background: rgba(255, 255, 255, 0.13); color: #fff; }
   .ctrl-btn.active { background: rgba(66, 153, 255, 0.28); color: #8ec5ff; }
   .ctrl-btn.active:hover { background: rgba(66, 153, 255, 0.38); color: #b5daff; }
-  .ctrl-btn.split-left { border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: 8px; }
+  .ctrl-btn.split-left { border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: 10px; }
   .ctrl-btn.split-right {
     border-top-left-radius: 0; border-bottom-left-radius: 0;
-    padding: 0 7px; margin-left: 1px;
+    padding: 0 10px; margin-left: 1px;
   }
-  .ctrl-sep { width: 1px; height: 18px; background: rgba(255, 255, 255, 0.14); margin: 0 2px; }
-  .ctrl-icon { width: 16px; height: 16px; fill: currentColor; flex-shrink: 0; }
-  .caret { width: 12px; height: 12px; fill: currentColor; opacity: 0.8; }
+  .ctrl-sep { width: 1px; height: 26px; background: rgba(255, 255, 255, 0.14); margin: 0 4px; }
+  .ctrl-icon { width: 22px; height: 22px; fill: currentColor; flex-shrink: 0; }
+  .caret { width: 16px; height: 16px; fill: currentColor; opacity: 0.85; }
   .popover {
-    position: absolute; top: calc(100% + 8px); right: 0;
-    min-width: 240px; max-width: 340px; max-height: 65vh; overflow-y: auto;
-    padding: 6px;
-    background: rgba(20, 20, 25, 0.94);
+    position: absolute; top: calc(100% + 10px); right: 0;
+    min-width: 280px; max-width: 390px; max-height: 65vh; overflow-y: auto;
+    padding: 8px;
+    background: rgba(22, 22, 27, 0.95);
     border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 10px;
+    border-radius: 14px;
     backdrop-filter: blur(14px);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.65);
     display: none;
   }
   .popover.open { display: block; }
   .pop-header {
-    padding: 6px 10px 5px; font: 600 11px/1 sans-serif;
-    text-transform: uppercase; letter-spacing: 0.06em; color: #9a9aa6;
+    padding: 8px 14px 7px; font: 600 9.5pt/1.2 var(--ui-font);
+    text-transform: uppercase; letter-spacing: 0.05em; color: #9a9aa6;
   }
   .pop-item {
-    width: 100%; display: flex; align-items: center; gap: 9px;
-    padding: 8px 10px; background: transparent; border: none; border-radius: 7px;
-    color: #ececf0; font: 400 13px/1.3 sans-serif; text-align: left; cursor: pointer;
+    width: 100%; min-height: 42px; display: flex; align-items: center; gap: 11px;
+    padding: 10px 14px; background: transparent; border: none; border-radius: 9px;
+    color: #ececf0; font: 400 var(--ui-size)/1.3 var(--ui-font); text-align: left; cursor: pointer;
     transition: background 0.12s;
   }
   .pop-item:hover:not(:disabled) { background: rgba(255, 255, 255, 0.11); }
-  .pop-item.selected { background: rgba(66, 153, 255, 0.22); color: #9ccdff; font-weight: 500; }
+  .pop-item.selected { background: rgba(66, 153, 255, 0.22); color: #9ccdff; font-weight: 600; }
   .pop-item:disabled { color: #747480; cursor: not-allowed; }
-  .pop-check { width: 14px; text-align: center; font-size: 13px; flex-shrink: 0; color: #6bb3ff; }
+  .pop-check { width: 18px; text-align: center; font-size: var(--ui-size); flex-shrink: 0; color: #6bb3ff; }
   .pop-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .pop-meta { font-size: 11px; color: #9a9aa6; flex-shrink: 0; }
-  .pop-divider { height: 1px; background: rgba(255, 255, 255, 0.1); margin: 5px 4px; }
+  .pop-meta { font-size: 9.5pt; color: #9a9aa6; flex-shrink: 0; }
+  .pop-divider { height: 1px; background: rgba(255, 255, 255, 0.1); margin: 6px 4px; }
 
   /* Unified bottom player bar */
   #bottom-bar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 35;
-    display: flex; flex-direction: column; gap: 6px;
-    padding: 24px 18px 12px;
-    background: linear-gradient(to top, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0.45) 65%, transparent 100%);
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 32px 24px 16px;
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.48) 65%, transparent 100%);
     opacity: 1; transition: opacity 0.25s ease;
   }
   #bottom-bar.hidden { opacity: 0; pointer-events: none; }
   #seek-wrap {
-    position: relative; width: 100%; height: 18px;
+    position: relative; width: 100%; height: 26px;
     display: flex; align-items: center; cursor: pointer;
   }
   #seek-track {
-    position: relative; width: 100%; height: 4px;
+    position: relative; width: 100%; height: 6px;
     background: rgba(255, 255, 255, 0.24); border-radius: 99px;
     transition: height 0.12s ease;
   }
-  #seek-wrap:hover #seek-track, #seek-wrap.dragging #seek-track { height: 6px; }
+  #seek-wrap:hover #seek-track, #seek-wrap.dragging #seek-track, #seek-wrap.scrubbing #seek-track { height: 9px; }
   #seek-buffered {
     position: absolute; top: 0; left: 0; bottom: 0; width: 0;
     background: rgba(255, 255, 255, 0.35); border-radius: 99px;
@@ -138,59 +160,61 @@
     background: #4da3ff; border-radius: 99px;
   }
   #seek-thumb {
-    position: absolute; top: 50%; left: 0; width: 13px; height: 13px;
+    position: absolute; top: 50%; left: 0; width: 19px; height: 19px;
     background: #fff; border-radius: 50%;
     transform: translate(-50%, -50%) scale(0);
-    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
     transition: transform 0.12s ease;
   }
-  #seek-wrap:hover #seek-thumb, #seek-wrap.dragging #seek-thumb {
+  #seek-wrap:hover #seek-thumb, #seek-wrap.dragging #seek-thumb, #seek-wrap.scrubbing #seek-thumb {
     transform: translate(-50%, -50%) scale(1);
   }
   #seek-tip {
-    position: absolute; bottom: 20px; left: 0;
-    padding: 3px 8px; border-radius: 5px;
-    background: rgba(15, 15, 18, 0.9); color: #fff;
-    font: 500 12px/1.2 monospace; pointer-events: none;
+    position: absolute; bottom: 28px; left: 0;
+    padding: 6px 12px; border-radius: 8px;
+    background: rgba(15, 15, 18, 0.92); color: #fff;
+    font: 600 var(--ui-size)/1.2 var(--ui-font); font-variant-numeric: tabular-nums;
+    pointer-events: none;
     transform: translateX(-50%); opacity: 0; transition: opacity 0.12s;
   }
   #seek-wrap:hover #seek-tip, #seek-wrap.dragging #seek-tip { opacity: 1; }
   .bar-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
   }
-  .bar-left, .bar-right { display: flex; align-items: center; gap: 8px; }
+  .bar-left, .bar-right { display: flex; align-items: center; gap: 12px; }
   .icon-btn {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 34px; height: 32px; background: transparent; border: none; border-radius: 7px;
+    width: 46px; height: 44px; background: transparent; border: none; border-radius: 10px;
     color: #f0f0f4; cursor: pointer; transition: background 0.15s;
   }
   .icon-btn:hover { background: rgba(255, 255, 255, 0.14); }
-  .icon-btn svg { width: 20px; height: 20px; fill: currentColor; }
+  .icon-btn svg { width: 28px; height: 28px; fill: currentColor; }
   #time-display {
-    color: #e6e6ea; font: 500 13px/1 monospace; padding: 0 4px;
+    color: #ececf0; font: 500 var(--ui-size)/1 var(--ui-font);
+    font-variant-numeric: tabular-nums; padding: 0 8px;
   }
   #vol-slider {
-    width: 82px; accent-color: #4da3ff; cursor: pointer;
+    width: 124px; height: 7px; accent-color: #4da3ff; cursor: pointer;
   }
   .hw-badge {
-    padding: 3px 7px; border-radius: 5px;
+    padding: 5px 11px; border-radius: 7px;
     background: rgba(77, 163, 255, 0.22); color: #8ec5ff;
     border: 1px solid rgba(77, 163, 255, 0.35);
-    font: 600 11px/1 sans-serif; letter-spacing: 0.03em;
+    font: 600 9.5pt/1 var(--ui-font); letter-spacing: 0.03em;
   }
-  #speed-menu { min-width: 170px; }
+  #speed-menu { min-width: 210px; max-height: min(560px, calc(100vh - 96px)); }
 
   #resume-banner {
-    position: fixed; top: 16px; left: 50%; z-index: 45;
+    position: fixed; top: 18px; left: 50%; z-index: 45;
     transform: translate(-50%, -14px);
-    display: none; align-items: center; gap: 12px;
-    padding: 8px 10px 8px 16px;
-    background: rgba(20, 20, 26, 0.92);
+    display: none; align-items: center; gap: 16px;
+    padding: 12px 14px 12px 20px;
+    background: rgba(22, 22, 27, 0.94);
     border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 12px;
+    border-radius: 16px;
     backdrop-filter: blur(12px);
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
-    color: #f0f0f5; font: 400 13.5px/1.3 sans-serif;
+    color: #f0f0f5; font: 400 var(--ui-size)/1.3 var(--ui-font);
     opacity: 0; pointer-events: none;
     transition: opacity 0.22s ease, transform 0.22s ease;
     max-width: calc(100vw - 40px);
@@ -200,18 +224,19 @@
     transform: translate(-50%, 0);
   }
   #resume-time {
-    color: #8ec5ff; font: 600 13px/1 monospace;
+    color: #8ec5ff; font: 600 var(--ui-size)/1 var(--ui-font);
+    font-variant-numeric: tabular-nums;
   }
   #resume-yes-btn {
-    height: 30px; padding: 0 14px; border: none; border-radius: 7px;
-    background: #2f7df6; color: #fff; font: 600 13px/1 sans-serif;
+    height: 40px; padding: 0 18px; border: none; border-radius: 10px;
+    background: #2f7df6; color: #fff; font: 600 var(--ui-size)/1 var(--ui-font);
     cursor: pointer; transition: background 0.15s;
     white-space: nowrap;
   }
   #resume-yes-btn:hover { background: #468eff; }
   #resume-no-btn {
-    width: 28px; height: 28px; border: none; border-radius: 7px;
-    background: transparent; color: #b4b4c0; font: 400 18px/1 sans-serif;
+    width: 38px; height: 38px; border: none; border-radius: 10px;
+    background: transparent; color: #b4b4c0; font: 400 22px/1 var(--ui-font);
     cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
     transition: background 0.15s, color 0.15s;
   }
@@ -222,7 +247,7 @@
     display: none; align-items: center; justify-content: center;
     background: rgba(15, 28, 48, 0.72);
     border: 3px dashed rgba(110, 180, 255, 0.85);
-    color: #fff; font: 600 20px/1.4 sans-serif;
+    color: #fff; font: 600 16pt/1.4 var(--ui-font);
     pointer-events: none;
   }
   #drop-overlay.visible { display: flex; }
@@ -236,25 +261,25 @@
   }
   #empty-screen.visible { display: flex; }
   .empty-box {
-    display: flex; flex-direction: column; align-items: center; gap: 18px;
+    display: flex; flex-direction: column; align-items: center; gap: 20px;
     padding: 36px 44px; text-align: center;
   }
   .logo-ring {
-    width: 72px; height: 72px; border-radius: 50%;
+    width: 78px; height: 78px; border-radius: 50%;
     background: rgba(66, 153, 255, 0.14);
     border: 1px solid rgba(110, 180, 255, 0.28);
     display: flex; align-items: center; justify-content: center;
     color: #7ab8ff;
   }
-  .logo-ring svg { width: 32px; height: 32px; fill: currentColor; margin-left: 3px; }
+  .logo-ring svg { width: 36px; height: 36px; fill: currentColor; margin-left: 3px; }
   .empty-actions {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px;
   }
   #empty-open-btn {
-    display: inline-flex; align-items: center; gap: 10px;
-    height: 46px; padding: 0 26px;
-    background: #2f7df6; color: #fff; border: none; border-radius: 10px;
-    font: 600 15px/1 sans-serif; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 11px;
+    height: 52px; padding: 0 30px;
+    background: #2f7df6; color: #fff; border: none; border-radius: 14px;
+    font: 600 var(--ui-size)/1 var(--ui-font); cursor: pointer;
     box-shadow: 0 8px 24px rgba(47, 125, 246, 0.35);
     transition: background 0.15s, transform 0.12s, box-shadow 0.15s;
   }
@@ -265,13 +290,13 @@
   }
   #empty-open-btn:active:not(:disabled) { transform: translateY(0); }
   #empty-open-btn:disabled { opacity: 0.65; cursor: wait; }
-  #empty-open-btn svg { width: 19px; height: 19px; fill: currentColor; }
+  #empty-open-btn svg { width: 23px; height: 23px; fill: currentColor; }
   #empty-open-folder-btn {
-    display: inline-flex; align-items: center; gap: 10px;
-    height: 46px; padding: 0 22px;
+    display: inline-flex; align-items: center; gap: 11px;
+    height: 52px; padding: 0 26px;
     background: rgba(255, 255, 255, 0.08); color: #ececf2;
-    border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 10px;
-    font: 600 14.5px/1 sans-serif; cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 14px;
+    font: 600 var(--ui-size)/1 var(--ui-font); cursor: pointer;
     transition: background 0.15s, transform 0.12s, border-color 0.15s;
   }
   #empty-open-folder-btn:hover:not(:disabled) {
@@ -281,9 +306,9 @@
   }
   #empty-open-folder-btn:active:not(:disabled) { transform: translateY(0); }
   #empty-open-folder-btn:disabled { opacity: 0.65; cursor: wait; }
-  #empty-open-folder-btn svg { width: 19px; height: 19px; fill: currentColor; }
-  .empty-hint { font: 400 12.5px/1.4 sans-serif; color: #8c8c9c; max-width: 560px; }
-  #empty-status { min-height: 18px; font: 500 13px/1.3 sans-serif; color: #ff8c8c; }
+  #empty-open-folder-btn svg { width: 23px; height: 23px; fill: currentColor; }
+  .empty-hint { font: 400 10.5pt/1.4 var(--ui-font); color: #8c8c9c; max-width: 580px; }
+  #empty-status { min-height: 20px; font: 500 var(--ui-size)/1.3 var(--ui-font); color: #ff8c8c; }
 
   /* Image / GIF / Slideshow viewer */
   #image-stage {
@@ -294,42 +319,47 @@
   #image-stage.visible { display: flex; }
   #image-stage.can-pan { cursor: grab; }
   #image-stage.panning { cursor: grabbing; }
-  #img-view {
+  .img-layer {
+    position: absolute; inset: 0; margin: auto;
     max-width: 100%; max-height: 100%;
     object-fit: contain; display: block;
     transform-origin: center center;
-    transition: opacity 0.18s ease, transform 0.12s ease;
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.15s ease;
     will-change: transform, opacity;
   }
-  #img-view.dragging { transition: none; }
-  #img-view.fading { opacity: 0; }
+  .img-layer.dragging,
+  .img-layer.no-transition { transition: none; }
+  .img-layer.crossfading-in { transition: opacity 0.55s ease-out, transform 0.15s ease; }
+  .img-layer.crossfading-out { transition: opacity 0.55s ease-in, transform 0.15s ease; }
   .slide-nav-btn {
     position: fixed; top: 50%; transform: translateY(-50%); z-index: 28;
-    width: 44px; height: 64px;
-    border: 1px solid rgba(255, 255, 255, 0.13); border-radius: 12px;
-    background: rgba(18, 18, 22, 0.62); color: #f0f0f5;
+    width: 56px; height: 82px;
+    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 16px;
+    background: rgba(18, 18, 22, 0.66); color: #f0f0f5;
     display: none; align-items: center; justify-content: center;
-    cursor: pointer; backdrop-filter: blur(8px);
-    opacity: 0.78; transition: opacity 0.2s ease, background 0.15s ease;
+    cursor: pointer; backdrop-filter: blur(10px);
+    opacity: 0.8; transition: opacity 0.2s ease, background 0.15s ease;
   }
   .slide-nav-btn.visible { display: flex; }
   .slide-nav-btn.hidden { opacity: 0; pointer-events: none; }
-  .slide-nav-btn:hover { opacity: 1; background: rgba(34, 34, 42, 0.9); }
-  .slide-nav-btn svg { width: 26px; height: 26px; fill: currentColor; }
-  #img-prev-side { left: 16px; }
-  #img-next-side { right: 16px; }
+  .slide-nav-btn:hover { opacity: 1; background: rgba(34, 34, 42, 0.92); }
+  .slide-nav-btn svg { width: 34px; height: 34px; fill: currentColor; }
+  #img-prev-side { left: 18px; }
+  #img-next-side { right: 18px; }
 
   #image-bar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 35;
-    display: none; flex-direction: column; gap: 8px;
-    padding: 24px 18px 12px;
-    background: linear-gradient(to top, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0.45) 65%, transparent 100%);
+    display: none; flex-direction: column; gap: 10px;
+    padding: 32px 24px 16px;
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.48) 65%, transparent 100%);
     opacity: 1; transition: opacity 0.25s ease;
   }
   #image-bar.visible { display: flex; }
   #image-bar.hidden { opacity: 0; pointer-events: none; }
   #slide-progress-track {
-    position: relative; width: 100%; height: 3px;
+    position: relative; width: 100%; height: 5px;
     background: rgba(255, 255, 255, 0.2); border-radius: 99px; overflow: hidden;
   }
   #slide-progress-fill {
@@ -337,24 +367,25 @@
     background: #4da3ff; border-radius: 99px;
   }
   #img-counter {
-    color: #e6e6ea; font: 600 13px/1 monospace; padding: 0 4px; flex-shrink: 0;
+    color: #ececf0; font: 600 var(--ui-size)/1 var(--ui-font);
+    font-variant-numeric: tabular-nums; padding: 0 8px; flex-shrink: 0;
   }
   #img-name {
-    color: #c8c8d2; font: 400 13px/1.2 sans-serif;
+    color: #d0d0da; font: 400 var(--ui-size)/1.2 var(--ui-font);
     max-width: 44vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .img-badge {
-    padding: 3px 7px; border-radius: 5px;
+    padding: 5px 11px; border-radius: 7px;
     background: rgba(77, 163, 255, 0.22); color: #8ec5ff;
     border: 1px solid rgba(77, 163, 255, 0.35);
-    font: 600 11px/1 sans-serif; letter-spacing: 0.03em;
+    font: 600 9.5pt/1 var(--ui-font); letter-spacing: 0.03em;
     flex-shrink: 0;
   }
   .img-badge.gif {
     background: rgba(168, 85, 247, 0.24); color: #d8b4fe;
     border-color: rgba(168, 85, 247, 0.42);
   }
-  #slide-interval-menu { min-width: 210px; }
+  #slide-interval-menu { min-width: 250px; }
 
   #dialog-lock {
     display: none; position: fixed; inset: 0; z-index: 100;
@@ -364,9 +395,9 @@
   }
   #dialog-lock.visible { display: flex; }
   #dialog-lock span {
-    background: rgba(20, 20, 26, 0.92); color: #e4e4ec;
-    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 10px;
-    padding: 12px 20px; font: 500 14px/1.3 sans-serif;
+    background: rgba(22, 22, 27, 0.94); color: #ececf2;
+    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 12px;
+    padding: 14px 22px; font: 500 var(--ui-size)/1.3 var(--ui-font);
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
   }
 </style>
@@ -374,12 +405,16 @@
 <body tabindex="-1">
   <div id="dialog-lock" aria-modal="true" role="dialog"><span>Seletor de arquivos aberto — conclua ou feche-o para continuar</span></div>
   <video id="v" __VIDEO_ATTRS__></video>
+  <img id="scrub-preview" alt="" draggable="false">
   <audio id="alt-audio" preload="auto"></audio>
-  <div id="audio-title">__TITLE__</div>
+  <div id="audio-stage">
+    <canvas id="audio-viz"></canvas>
+  </div>
   <div id="subtitle-overlay"></div>
 
   <div id="image-stage">
-    <img id="img-view" alt="" draggable="false">
+    <img id="img-view" class="img-layer" alt="" draggable="false">
+    <img id="img-view-alt" class="img-layer" alt="" draggable="false">
   </div>
   <button class="slide-nav-btn" id="img-prev-side" title="Imagem anterior (←)">
     <svg viewBox="0 0 24 24"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
@@ -553,8 +588,11 @@
   <script>
     let CONFIG = __CONFIG_JSON__;
     const v = document.getElementById('v');
+    const scrubPreview = document.getElementById('scrub-preview');
     const altAudio = document.getElementById('alt-audio');
-    const audioTitleEl = document.getElementById('audio-title');
+    const audioStage = document.getElementById('audio-stage');
+    const audioVizCanvas = document.getElementById('audio-viz');
+    const audioVizCtx = audioVizCanvas ? audioVizCanvas.getContext('2d') : null;
     const emptyScreen = document.getElementById('empty-screen');
     const emptyOpenBtn = document.getElementById('empty-open-btn');
     const emptyOpenLabel = document.getElementById('empty-open-label');
@@ -601,7 +639,10 @@
     const resumeNoBtn = document.getElementById('resume-no-btn');
 
     const imageStage = document.getElementById('image-stage');
-    const imgView = document.getElementById('img-view');
+    const imgLayerA = document.getElementById('img-view');
+    const imgLayerB = document.getElementById('img-view-alt');
+    let imgView = imgLayerA;
+    let imgViewPrev = imgLayerB;
     const imgPrevSide = document.getElementById('img-prev-side');
     const imgNextSide = document.getElementById('img-next-side');
     const imageBar = document.getElementById('image-bar');
@@ -664,6 +705,10 @@
     let hideUiTimer = null;
     let openMenuName = null;
     let isDraggingSeek = false;
+    let dragWasPlaying = false;
+    let isHoldSeeking = false;
+    let holdWasPlaying = false;
+    const isLiveScrubbing = () => isDraggingSeek || isHoldSeeking;
     let mediaKind = CONFIG.mediaKind || (CONFIG.hasMedia ? (CONFIG.isAudio ? 'audio' : 'video') : '');
     let slideshowPlaying = false;
 
@@ -698,10 +743,10 @@
         }
         return;
       }
-      if (!openMenuName && !isDraggingSeek && !CONFIG.isAudio) {
+      if (!openMenuName && !isLiveScrubbing() && !CONFIG.isAudio) {
         hideUiTimer = setTimeout(() => {
           const hovering = toolbar.matches(':hover') || bottomBar.matches(':hover');
-          if (!openMenuName && !isDraggingSeek && !hovering && !v.paused && !CONFIG.isAudio && isAVMode()) {
+          if (!openMenuName && !isLiveScrubbing() && !hovering && !v.paused && !CONFIG.isAudio && isAVMode()) {
             toolbar.classList.add('hidden');
             bottomBar.classList.add('hidden');
             document.body.classList.add('ui-hidden', 'hide-cursor');
@@ -767,6 +812,7 @@
     let streamOffset = 0;
     let streamSid = 0;
     let streamLoadGen = 0;
+    let transcodeLoadingPlay = false;
     let pendingSeekTarget = null;
     let pendingSeekOrigin = null;
     let pendingSeekDir = 0;
@@ -775,7 +821,42 @@
     let seekAccumDelta = 0;
     let seekAccumTimer = null;
     let seekKeyRepeated = false;
+    let tapPendingTarget = null;
+    let tapRafId = null;
+    let tapPostPaintTimer = null;
     let videoKeyframes = Array.isArray(CONFIG.keyframes) ? CONFIG.keyframes : [];
+
+    const computeAvgGopSec = (kfs) => {
+      if (!kfs || kfs.length < 2) return 0;
+      return (kfs[kfs.length - 1] - kfs[0]) / (kfs.length - 1);
+    };
+    let videoAvgGopSec = computeAvgGopSec(videoKeyframes);
+
+    const cancelTapSeekWait = () => {
+      if (tapRafId !== null) {
+        cancelAnimationFrame(tapRafId);
+        tapRafId = null;
+      }
+      if (tapPostPaintTimer !== null) {
+        clearTimeout(tapPostPaintTimer);
+        tapPostPaintTimer = null;
+      }
+    };
+
+    const findFloorKeyframe = (target) => {
+      const kfs = videoKeyframes;
+      if (!kfs || kfs.length < 2) return target;
+      if (target <= 0.05) return 0;
+      let lo = 0;
+      let hi = kfs.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (kfs[mid] <= target) lo = mid + 1;
+        else hi = mid;
+      }
+      const kf = kfs[Math.max(0, lo - 1)];
+      return kf <= 0.001 ? 0 : kf + 0.004;
+    };
 
     const snapToKeyframe = (target, origin, direction, dur) => {
       const kfs = videoKeyframes;
@@ -882,14 +963,12 @@
       if (pendingSeekTarget === null) return;
       const dur = getDuration();
       const raw = pendingSeekTarget;
-      const origin = pendingSeekOrigin !== null ? pendingSeekOrigin : (v.currentTime || 0);
-      const dir = pendingSeekDir;
       pendingSeekTarget = null;
       pendingSeekOrigin = null;
       pendingSeekDir = 0;
-      const effDir = dir === 0 || Math.abs(raw - origin) < 0.25 ? 0 : (raw > origin ? 1 : -1);
-      const target = snapToKeyframe(raw, origin, effDir, dur);
-      v.currentTime = Math.max(0, dur > 0 ? Math.min(dur, target) : target);
+      const clamped = Math.max(0, dur > 0 ? Math.min(dur, raw) : raw);
+      v.currentTime = clamped;
+      renderSubtitleCue(clamped);
       updateCustomBar();
     };
 
@@ -905,6 +984,7 @@
 
     const loadTranscodeStream = (targetTime, audioIdx, shouldPlay) => {
       const gen = ++streamLoadGen;
+      transcodeLoadingPlay = !!shouldPlay;
       clearTimeout(transcodeSeekTimer);
       pendingSeekTarget = null;
 
@@ -933,6 +1013,8 @@
         v.removeEventListener('canplay', onCanPlay);
         v.removeEventListener('error', onErr);
         if (gen !== streamLoadGen) return;
+        transcodeLoadingPlay = false;
+        hideScrubPreview();
         v.playbackRate = savedRate;
         if (shouldPlay) {
           v.play().catch(() => {});
@@ -943,6 +1025,8 @@
         v.removeEventListener('canplay', onCanPlay);
         v.removeEventListener('error', onErr);
         if (gen !== streamLoadGen) return;
+        transcodeLoadingPlay = false;
+        hideScrubPreview();
         show('Erro na reprodução do stream', 2200);
       };
       v.addEventListener('canplay', onCanPlay);
@@ -952,9 +1036,11 @@
 
     const seekTo = (targetTime, debounceMs = 0, opts = {}) => {
       if (resumeBannerOpen) dismissResumeBanner();
+      cancelTapSeekWait();
+      tapPendingTarget = null;
       const dur = getDuration();
       const clamped = Math.max(0, dur > 0 ? Math.min(dur, targetTime) : targetTime);
-      const { exact = false, origin = null, direction = 0 } = opts;
+      const { origin = null } = opts;
 
       if (!isTranscode) {
         if (debounceMs > 0) {
@@ -962,7 +1048,7 @@
             pendingSeekOrigin = origin !== null ? origin : (v.currentTime || 0);
           }
           pendingSeekTarget = clamped;
-          pendingSeekDir = exact ? 0 : direction;
+          pendingSeekDir = 0;
           updateCustomBar();
           clearTimeout(nativeSeekTimer);
           nativeSeekTimer = setTimeout(commitNativeSeek, debounceMs);
@@ -973,14 +1059,13 @@
         pendingSeekTarget = null;
         pendingSeekOrigin = null;
         pendingSeekDir = 0;
-        const effOrigin = origin !== null ? origin : (v.currentTime || 0);
-        const finalTarget = exact ? clamped : snapToKeyframe(clamped, effOrigin, direction, dur);
-        v.currentTime = Math.max(0, dur > 0 ? Math.min(dur, finalTarget) : finalTarget);
+        v.currentTime = clamped;
+        renderSubtitleCue(clamped);
         updateCustomBar();
         return;
       }
 
-      const wasPlaying = !v.paused || pendingSeekTarget !== null;
+      const wasPlaying = !v.paused || pendingSeekTarget !== null || transcodeLoadingPlay;
       pendingSeekTarget = clamped;
       updateCustomBar();
       clearTimeout(transcodeSeekTimer);
@@ -994,6 +1079,8 @@
     };
 
     const seekBy = (delta, isRepeat = false) => {
+      showUi();
+      if (resumeBannerOpen) dismissResumeBanner();
       if (seekAccumTimer && Math.sign(seekAccumDelta) === Math.sign(delta)) {
         seekAccumDelta += delta;
       } else {
@@ -1006,22 +1093,38 @@
       }, 650);
       show((seekAccumDelta >= 0 ? '+' : '') + seekAccumDelta + 's');
 
+      const dur = getDuration();
       const curTime = isTranscode
-        ? Math.min(getDuration() || Infinity, streamOffset + (v.currentTime || 0))
+        ? Math.min(dur || Infinity, streamOffset + (v.currentTime || 0))
         : (v.currentTime || 0);
-      const base = pendingSeekTarget !== null ? pendingSeekTarget : curTime;
-      const dir = delta >= 0 ? 1 : -1;
+      const base = tapPendingTarget !== null
+        ? tapPendingTarget
+        : (pendingSeekTarget !== null ? pendingSeekTarget : curTime);
+      const target = Math.max(0, dur > 0 ? Math.min(dur, base + delta) : base + delta);
 
       if (isTranscode) {
-        seekTo(base + delta, 180);
+        if (!CONFIG.isAudio) {
+          fetchTranscodeScrubFrame(target, true);
+        }
+        seekTo(target, 180);
         return;
       }
 
-      if (isRepeat) seekKeyRepeated = true;
-      if (isRepeat || v.seeking || pendingSeekTarget !== null) {
-        seekTo(base + delta, 110, { origin: curTime, direction: dir });
+      clearTimeout(nativeSeekTimer);
+      nativeSeekTimer = null;
+      pendingSeekOrigin = null;
+      pendingSeekDir = 0;
+
+      if (!v.seeking && tapRafId === null && tapPostPaintTimer === null) {
+        tapPendingTarget = null;
+        pendingSeekTarget = null;
+        v.currentTime = target;
+        renderSubtitleCue(target);
+        updateCustomBar();
       } else {
-        seekTo(base + delta, 0, { origin: curTime, direction: dir });
+        tapPendingTarget = target;
+        pendingSeekTarget = target;
+        updateCustomBar();
       }
     };
 
@@ -1032,6 +1135,9 @@
 
     let audioCtx = null;
     let videoGain = null;
+    let audioAnalyser = null;
+    let audioFreqData = null;
+    let audioWaveData = null;
     let audioSid = 0;
     let audioLoadGen = 0;
     let audioOffset = 0;
@@ -1060,8 +1166,235 @@
       }
       const src = audioCtx.createMediaElementSource(v);
       videoGain = audioCtx.createGain();
+      audioAnalyser = audioCtx.createAnalyser();
+      audioAnalyser.fftSize = 1024;
+      audioAnalyser.smoothingTimeConstant = 0.78;
+      audioAnalyser.minDecibels = -86;
+      audioAnalyser.maxDecibels = -18;
+      audioFreqData = new Uint8Array(audioAnalyser.frequencyBinCount);
+      audioWaveData = new Uint8Array(audioAnalyser.fftSize);
       src.connect(videoGain);
-      videoGain.connect(audioCtx.destination);
+      videoGain.connect(audioAnalyser);
+      audioAnalyser.connect(audioCtx.destination);
+    };
+
+    // --- Real-time audio spectrum + sound wave visualizer (audio-only mode) ---
+    const VIZ_BAR_COUNT = 64;
+    const vizBarLevels = new Float32Array(VIZ_BAR_COUNT);
+    const vizPeakLevels = new Float32Array(VIZ_BAR_COUNT);
+    let vizBassSmooth = 0;
+    let audioVizRaf = null;
+    let audioVizW = 0;
+    let audioVizH = 0;
+    let audioVizDpr = 1;
+
+    const isAudioOnlyMode = () => isAVMode() && !!CONFIG.isAudio;
+
+    const resizeAudioViz = () => {
+      if (!audioVizCanvas || !audioVizCtx) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      if (audioVizW === w && audioVizH === h && audioVizDpr === dpr) return;
+      audioVizW = w;
+      audioVizH = h;
+      audioVizDpr = dpr;
+      audioVizCanvas.width = Math.floor(w * dpr);
+      audioVizCanvas.height = Math.floor(h * dpr);
+      audioVizCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+
+    const stopAudioViz = (clear = false) => {
+      if (audioVizRaf !== null) {
+        cancelAnimationFrame(audioVizRaf);
+        audioVizRaf = null;
+      }
+      if (clear) {
+        vizBarLevels.fill(0);
+        vizPeakLevels.fill(0);
+        vizBassSmooth = 0;
+        if (audioVizCtx && audioVizW > 0 && audioVizH > 0) {
+          audioVizCtx.clearRect(0, 0, audioVizW, audioVizH);
+        }
+      }
+    };
+
+    const drawRoundedPill = (ctx, x, y, w, h, r) => {
+      const rad = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rad, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rad);
+      ctx.arcTo(x + w, y + h, x, y + h, rad);
+      ctx.arcTo(x, y + h, x, y, rad);
+      ctx.arcTo(x, y, x + w, y, rad);
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    const renderAudioVizFrame = () => {
+      audioVizRaf = null;
+      if (!isAudioOnlyMode() || !audioVizCtx) return;
+      resizeAudioViz();
+
+      const ctx = audioVizCtx;
+      const w = audioVizW;
+      const h = audioVizH;
+      ctx.clearRect(0, 0, w, h);
+
+      const active = !v.paused && !v.ended && !v.muted && v.volume > 0.001 && !!audioAnalyser;
+      let bassTarget = 0;
+
+      if (active) {
+        if (audioCtx && audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+        audioAnalyser.getByteFrequencyData(audioFreqData);
+        audioAnalyser.getByteTimeDomainData(audioWaveData);
+
+        // Bass energy (first ~10 bins)
+        let bassSum = 0;
+        for (let b = 1; b <= 10; b++) bassSum += audioFreqData[b];
+        bassTarget = (bassSum / (10 * 255));
+      }
+
+      vizBassSmooth += (bassTarget - vizBassSmooth) * (bassTarget > vizBassSmooth ? 0.3 : 0.12);
+
+      // Layout geometry
+      const centerY = Math.round(h * 0.5);
+      const areaW = Math.min(880, Math.max(260, w * 0.74));
+      const startX = (w - areaW) / 2;
+      const maxBarH = Math.min(200, Math.max(70, h * 0.23));
+
+      // 1. Subtle bass-reactive ambient bloom behind the spectrum
+      const haloR = Math.max(160, areaW * (0.34 + vizBassSmooth * 0.14));
+      const halo = ctx.createRadialGradient(w / 2, centerY, 8, w / 2, centerY, haloR);
+      halo.addColorStop(0, `rgba(77, 163, 255, ${(0.08 + vizBassSmooth * 0.18).toFixed(3)})`);
+      halo.addColorStop(0.55, `rgba(99, 102, 241, ${(0.03 + vizBassSmooth * 0.08).toFixed(3)})`);
+      halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, w, h);
+
+      // 2. Live sound wave ribbon across center baseline (Hann-windowed at edges)
+      const wavePoints = 128;
+      const waveAmp = Math.min(82, maxBarH * 0.45);
+      const drawWaveStroke = (strokeStyle, lineWidth) => {
+        ctx.beginPath();
+        for (let i = 0; i < wavePoints; i++) {
+          const t = i / (wavePoints - 1);
+          const x = startX + t * areaW;
+          const env = Math.sin(Math.PI * t);
+          const windowGain = env * env;
+          let sample = 0;
+          if (active && audioWaveData) {
+            const idx = Math.floor(t * (audioWaveData.length - 1));
+            sample = (audioWaveData[idx] - 128) / 128;
+          }
+          const y = centerY + sample * waveAmp * windowGain;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = strokeStyle;
+        ctx.lineWidth = lineWidth;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+      };
+
+      drawWaveStroke(`rgba(77, 163, 255, ${(0.16 + vizBassSmooth * 0.2).toFixed(3)})`, 5);
+      drawWaveStroke(`rgba(175, 224, 255, ${(active ? 0.62 : 0.22).toFixed(3)})`, 1.75);
+
+      // 3. 64 logarithmic frequency spectrum bars + soft mirrored reflection + peak caps
+      const barStep = areaW / VIZ_BAR_COUNT;
+      const barW = Math.max(3, Math.min(9, barStep * 0.62));
+      const barOff = (barStep - barW) / 2;
+      const minBin = 1;
+      const maxBin = audioFreqData ? Math.min(audioFreqData.length - 1, 340) : 340;
+      const binRatio = maxBin / minBin;
+
+      const grad = ctx.createLinearGradient(startX, 0, startX + areaW, 0);
+      grad.addColorStop(0.0, '#38bdf8');
+      grad.addColorStop(0.45, '#4da3ff');
+      grad.addColorStop(0.78, '#818cf8');
+      grad.addColorStop(1.0, '#a78bfa');
+
+      let maxEnergy = vizBassSmooth;
+      for (let i = 0; i < VIZ_BAR_COUNT; i++) {
+        let target = 0;
+        if (active && audioFreqData) {
+          const b0 = Math.floor(minBin * Math.pow(binRatio, i / VIZ_BAR_COUNT));
+          const b1 = Math.max(b0 + 1, Math.floor(minBin * Math.pow(binRatio, (i + 1) / VIZ_BAR_COUNT)));
+          let peak = 0;
+          let sum = 0;
+          for (let b = b0; b < b1 && b < audioFreqData.length; b++) {
+            const val = audioFreqData[b];
+            sum += val;
+            if (val > peak) peak = val;
+          }
+          const avg = sum / Math.max(1, b1 - b0);
+          const raw = (avg * 0.55 + peak * 0.45) / 255;
+          const tilt = 0.88 + 0.34 * (i / (VIZ_BAR_COUNT - 1));
+          target = Math.min(1, Math.pow(raw, 1.15) * tilt);
+        }
+
+        const prev = vizBarLevels[i];
+        const next = prev + (target - prev) * (target > prev ? 0.44 : 0.16);
+        vizBarLevels[i] = next < 0.002 ? 0 : next;
+        if (vizBarLevels[i] > maxEnergy) maxEnergy = vizBarLevels[i];
+
+        if (vizBarLevels[i] >= vizPeakLevels[i]) {
+          vizPeakLevels[i] = vizBarLevels[i];
+        } else {
+          vizPeakLevels[i] = Math.max(0, vizPeakLevels[i] - 0.009);
+        }
+        if (vizPeakLevels[i] > maxEnergy) maxEnergy = vizPeakLevels[i];
+      }
+
+      // Upper vibrant spectrum bars
+      ctx.fillStyle = grad;
+      for (let i = 0; i < VIZ_BAR_COUNT; i++) {
+        const lvl = vizBarLevels[i];
+        const bh = Math.max(3, lvl * maxBarH);
+        const x = startX + i * barStep + barOff;
+        ctx.globalAlpha = 0.28 + Math.min(0.72, lvl * 0.9);
+        drawRoundedPill(ctx, x, centerY - bh - 2, barW, bh, barW / 2);
+      }
+
+      // Lower mirrored reflection
+      for (let i = 0; i < VIZ_BAR_COUNT; i++) {
+        const lvl = vizBarLevels[i];
+        const bh = Math.max(2, lvl * maxBarH * 0.44);
+        const x = startX + i * barStep + barOff;
+        ctx.globalAlpha = 0.12 + Math.min(0.28, lvl * 0.34);
+        drawRoundedPill(ctx, x, centerY + 3, barW, bh, barW / 2);
+      }
+
+      // Floating peak caps above bars
+      ctx.fillStyle = '#dbeafe';
+      for (let i = 0; i < VIZ_BAR_COUNT; i++) {
+        const pk = vizPeakLevels[i];
+        if (pk <= 0.03) continue;
+        const x = startX + i * barStep + barOff;
+        const y = centerY - pk * maxBarH - 7;
+        ctx.globalAlpha = Math.min(0.85, pk * 0.9);
+        drawRoundedPill(ctx, x, y, barW, 2.5, 1.25);
+      }
+      ctx.globalAlpha = 1;
+
+      if (active || maxEnergy > 0.004) {
+        audioVizRaf = requestAnimationFrame(renderAudioVizFrame);
+      }
+    };
+
+    const startAudioViz = () => {
+      if (!isAudioOnlyMode() || !audioVizCtx) return;
+      ensureVideoAudioGraph();
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+      resizeAudioViz();
+      if (audioVizRaf === null) {
+        audioVizRaf = requestAnimationFrame(renderAudioVizFrame);
+      }
     };
 
     const setVideoNativeAudible = (audible) => {
@@ -1216,6 +1549,7 @@
     // Sync events between <video> and <audio id="alt-audio"> (native mode only)
     v.addEventListener('play', () => {
       updateCustomBar();
+      if (isAudioOnlyMode()) startAudioViz();
       if (!isUsingAltAudio() || isSyncingAudio) return;
       if (audioDirty || !altAudio.getAttribute('src')) {
         loadAltAudio(activeAudioIdx, v.currentTime, true);
@@ -1229,7 +1563,7 @@
 
     v.addEventListener('pause', () => {
       updateCustomBar();
-      saveState();
+      if (!isLiveScrubbing()) saveState();
       showUi();
       if (!isUsingAltAudio() || isSyncingAudio) return;
       altAudio.pause();
@@ -1242,6 +1576,7 @@
 
     v.addEventListener('playing', () => {
       updateCustomBar();
+      if (isAudioOnlyMode()) startAudioViz();
       if (!isUsingAltAudio() || isSyncingAudio || audioDirty) return;
       if (altAudio.paused && altAudio.readyState >= 2) {
         altAudio.play().catch(() => {});
@@ -1268,6 +1603,9 @@
       saveState();
       altAudio.volume = v.volume;
       altAudio.muted = v.muted;
+      if (isAudioOnlyMode() && !v.paused && !v.muted && v.volume > 0.001) {
+        startAudioViz();
+      }
     });
 
     v.addEventListener('timeupdate', () => {
@@ -1318,6 +1656,7 @@
     v.addEventListener('durationchange', updateCustomBar);
 
     v.addEventListener('seeking', () => {
+      if (isLiveScrubbing()) return;
       if (!isUsingAltAudio() || isSyncingAudio) return;
       if (!v.paused) wasPlayingBeforeSeek = true;
       altAudio.pause();
@@ -1328,6 +1667,29 @@
     v.addEventListener('seeked', () => {
       if (document.activeElement === v) v.blur();
       if (resumeBannerOpen) dismissResumeBanner();
+      if (isLiveScrubbing() && !isTranscode) {
+        onNativeScrubSeeked();
+        return;
+      }
+      if (!isTranscode && tapPendingTarget !== null) {
+        renderSubtitleCue(v.currentTime || 0);
+        if (tapRafId === null && tapPostPaintTimer === null) {
+          tapRafId = requestAnimationFrame(() => {
+            tapRafId = null;
+            tapPostPaintTimer = setTimeout(() => {
+              tapPostPaintTimer = null;
+              if (isLiveScrubbing() || isTranscode || tapPendingTarget === null) return;
+              const nextT = tapPendingTarget;
+              tapPendingTarget = null;
+              pendingSeekTarget = null;
+              v.currentTime = nextT;
+              renderSubtitleCue(nextT);
+              updateCustomBar();
+            }, 0);
+          });
+        }
+        return;
+      }
       saveState();
       if (!isUsingAltAudio() || isSyncingAudio) return;
       clearTimeout(seekTimer);
@@ -1422,9 +1784,12 @@
         seekBuffered.style.width = bufStr;
       }
 
-      if (v.paused !== barLastPaused) {
-        barLastPaused = v.paused;
-        playIcon.innerHTML = v.paused
+      const effectivePaused = (isLiveScrubbing() && !CONFIG.isAudio)
+        ? (isDraggingSeek ? !dragWasPlaying : !holdWasPlaying)
+        : v.paused;
+      if (effectivePaused !== barLastPaused) {
+        barLastPaused = effectivePaused;
+        playIcon.innerHTML = effectivePaused
           ? '<path d="M8 5v14l11-7z"/>'
           : '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
       }
@@ -1512,16 +1877,639 @@
       hwBadge.style.display = 'inline-block';
     }
 
+    // --- Live frame-by-frame timeline scrubbing (native + transcode) ---
+    const hasRVFC = typeof HTMLVideoElement !== 'undefined'
+      && typeof HTMLVideoElement.prototype.requestVideoFrameCallback === 'function';
+    const MAX_TRANSCODE_SCRUB_CONCURRENT = 1;
+
+    let scrubTargetTime = null;
+    let scrubPending = false;
+    let scrubPendingFastDrag = false;
+    let scrubNeedsExactRefine = false;
+    let scrubRafId = null;
+    let scrubRvfcId = null;
+    let scrubFallbackTimer = null;
+    let scrubPostPaintTimer = null;
+    let scrubStallTimer = null;
+    let scrubRefineTimer = null;
+    let scrubFramePresenting = false;
+    let lastScrubApplied = -1;
+    let lastPresentedScrubTime = 0;
+
+    let dragVelocity = 0; // video-seconds per real-second
+    let dragLastMoveAt = 0;
+    let dragLastMoveTime = 0;
+
+    let scrubPreviewInFlightCount = 0;
+    let scrubPreviewQueuedTime = null;
+    let scrubPreviewQueuedFast = false;
+    let scrubPreviewAborts = new Set();
+    let scrubPreviewObjectUrl = null;
+    let scrubPreviewLastKey = '';
+    let scrubPreviewGen = 0;
+    let scrubPreviewReqSeq = 0;
+    let scrubPreviewAppliedSeq = 0;
+
+    const cancelNativeScrubWait = () => {
+      if (scrubRvfcId !== null && typeof v.cancelVideoFrameCallback === 'function') {
+        try { v.cancelVideoFrameCallback(scrubRvfcId); } catch (_) {}
+      }
+      scrubRvfcId = null;
+      scrubFramePresenting = false;
+      if (scrubFallbackTimer !== null) {
+        clearTimeout(scrubFallbackTimer);
+        scrubFallbackTimer = null;
+      }
+      if (scrubRafId !== null) {
+        cancelAnimationFrame(scrubRafId);
+        scrubRafId = null;
+      }
+      if (scrubPostPaintTimer !== null) {
+        clearTimeout(scrubPostPaintTimer);
+        scrubPostPaintTimer = null;
+      }
+      if (scrubStallTimer !== null) {
+        clearTimeout(scrubStallTimer);
+        scrubStallTimer = null;
+      }
+      if (scrubRefineTimer !== null) {
+        clearTimeout(scrubRefineTimer);
+        scrubRefineTimer = null;
+      }
+    };
+
+    const getScrubPreviewRate = (dur) => {
+      if (dur > 0 && dur <= 120) return 25;
+      if (dur > 0 && dur <= 900) return 12;
+      return 5;
+    };
+
+    const abortTranscodeScrubFetch = () => {
+      scrubPreviewGen++;
+      scrubPreviewQueuedTime = null;
+      scrubPreviewQueuedFast = false;
+      scrubPreviewInFlightCount = 0;
+      scrubPreviewAppliedSeq = scrubPreviewReqSeq;
+      scrubPreviewAborts.forEach((ctrl) => {
+        try { ctrl.abort(); } catch (_) {}
+      });
+      scrubPreviewAborts.clear();
+    };
+
+    const hideScrubPreview = () => {
+      abortTranscodeScrubFetch();
+      scrubPreviewLastKey = '';
+      scrubPreview.classList.remove('visible');
+      scrubPreview.removeAttribute('src');
+      if (scrubPreviewObjectUrl) {
+        URL.revokeObjectURL(scrubPreviewObjectUrl);
+        scrubPreviewObjectUrl = null;
+      }
+    };
+
+    const fetchTranscodeScrubFrame = (time, fastMode = false) => {
+      const dur = getDuration();
+      const clamped = Math.max(0, dur > 0 ? Math.min(dur, time) : time);
+      const rate = getScrubPreviewRate(dur);
+      const bucket = Math.round(clamped * rate);
+      const key = (fastMode ? 'f:' : 'e:') + bucket;
+      if (key === scrubPreviewLastKey && (scrubPreviewInFlightCount > 0 || scrubPreview.classList.contains('visible'))) {
+        return;
+      }
+      if (scrubPreviewInFlightCount >= MAX_TRANSCODE_SCRUB_CONCURRENT) {
+        scrubPreviewQueuedTime = clamped;
+        scrubPreviewQueuedFast = fastMode;
+        return;
+      }
+
+      const gen = scrubPreviewGen;
+      const seq = ++scrubPreviewReqSeq;
+      const frameTime = bucket / rate;
+      scrubPreviewInFlightCount++;
+      scrubPreviewLastKey = key;
+      const ctrl = new AbortController();
+      scrubPreviewAborts.add(ctrl);
+
+      const fastParam = fastMode ? '&fast=1' : '';
+      fetch(`/frame?t=${frameTime.toFixed(3)}${fastParam}&_=${mediaSeq}`, { signal: ctrl.signal, priority: 'high' })
+        .then(async (res) => {
+          if (!res.ok) return null;
+          const hdrT = parseFloat(res.headers.get('X-Frame-Time'));
+          const actualT = Number.isFinite(hdrT) ? hdrT : frameTime;
+          const blob = await res.blob();
+          return { blob, actualT };
+        })
+        .then(async (result) => {
+          if (gen !== scrubPreviewGen || !result || !result.blob || seq < scrubPreviewAppliedSeq) return;
+          const nextUrl = URL.createObjectURL(result.blob);
+          const pre = new Image();
+          pre.src = nextUrl;
+          if (typeof pre.decode === 'function') {
+            try { await pre.decode(); } catch (_) {}
+          }
+          if (gen !== scrubPreviewGen || seq < scrubPreviewAppliedSeq) {
+            URL.revokeObjectURL(nextUrl);
+            return;
+          }
+          scrubPreviewAppliedSeq = seq;
+          const prevUrl = scrubPreviewObjectUrl;
+          scrubPreviewObjectUrl = nextUrl;
+          scrubPreview.src = nextUrl;
+          scrubPreview.classList.add('visible');
+          if (prevUrl) URL.revokeObjectURL(prevUrl);
+
+          lastPresentedScrubTime = result.actualT;
+          if (isHoldSeeking) {
+            pendingSeekTarget = result.actualT;
+            updateCustomBar();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          scrubPreviewAborts.delete(ctrl);
+          if (gen !== scrubPreviewGen) return;
+          scrubPreviewInFlightCount = Math.max(0, scrubPreviewInFlightCount - 1);
+          if (scrubPreviewQueuedTime !== null && scrubPreviewInFlightCount < MAX_TRANSCODE_SCRUB_CONCURRENT) {
+            const nextT = scrubPreviewQueuedTime;
+            const nextFast = scrubPreviewQueuedFast;
+            scrubPreviewQueuedTime = null;
+            scrubPreviewQueuedFast = false;
+            fetchTranscodeScrubFrame(nextT, nextFast);
+          }
+        });
+    };
+
+    const flushPendingNativeScrub = () => {
+      if (!isLiveScrubbing() || isTranscode) return;
+      if (!v.seeking && !scrubFramePresenting && scrubPending && scrubTargetTime !== null) {
+        const nextTarget = scrubTargetTime;
+        const forceExact = scrubNeedsExactRefine;
+        const fastDrag = !forceExact && scrubPendingFastDrag;
+        scrubPending = false;
+        scrubNeedsExactRefine = false;
+        applyNativeScrubSeek(nextTarget, { fastDrag, forceExact });
+      }
+    };
+
+    const applyNativeScrubSeek = (target, opts = {}) => {
+      const { fastDrag = false, forceExact = false } = opts;
+      const dur = getDuration();
+      const clamped = Math.max(0, dur > 0 ? Math.min(dur, target) : target);
+      const origin = lastScrubApplied >= 0 ? lastScrubApplied : (v.currentTime || 0);
+      let seekVal = clamped;
+      if (!forceExact && videoKeyframes.length >= 2) {
+        if (isHoldSeeking && !isDraggingSeek) {
+          seekVal = snapToKeyframe(clamped, origin, holdDir, dur);
+        } else if (isDraggingSeek && fastDrag) {
+          seekVal = findFloorKeyframe(clamped);
+        }
+      }
+
+      const minDelta = forceExact ? 0.002 : 0.006;
+      if (Math.abs(seekVal - lastScrubApplied) < minDelta) {
+        renderSubtitleCue(isHoldSeeking ? lastPresentedScrubTime : clamped);
+        return;
+      }
+      if (!v.seeking && Math.abs(seekVal - (v.currentTime || 0)) < 0.002) {
+        lastScrubApplied = seekVal;
+        lastPresentedScrubTime = v.currentTime || seekVal;
+        if (isHoldSeeking) {
+          pendingSeekTarget = lastPresentedScrubTime;
+          updateCustomBar();
+        }
+        renderSubtitleCue(isHoldSeeking ? lastPresentedScrubTime : clamped);
+        return;
+      }
+
+      // Cancel pending presentation waiters (preserve scrubRefineTimer for mouse drag!)
+      if (scrubRvfcId !== null && typeof v.cancelVideoFrameCallback === 'function') {
+        try { v.cancelVideoFrameCallback(scrubRvfcId); } catch (_) {}
+      }
+      scrubRvfcId = null;
+      scrubFramePresenting = false;
+      clearTimeout(scrubFallbackTimer);
+      scrubFallbackTimer = null;
+      if (scrubRafId !== null) {
+        cancelAnimationFrame(scrubRafId);
+        scrubRafId = null;
+      }
+      clearTimeout(scrubPostPaintTimer);
+      scrubPostPaintTimer = null;
+      clearTimeout(scrubStallTimer);
+      scrubStallTimer = null;
+
+      lastScrubApplied = seekVal;
+
+      if (hasRVFC) {
+        scrubFramePresenting = true;
+        scrubRvfcId = v.requestVideoFrameCallback((_now, metadata) => {
+          scrubRvfcId = null;
+          scrubFramePresenting = false;
+          if (scrubFallbackTimer !== null) {
+            clearTimeout(scrubFallbackTimer);
+            scrubFallbackTimer = null;
+          }
+          if (scrubStallTimer !== null) {
+            clearTimeout(scrubStallTimer);
+            scrubStallTimer = null;
+          }
+          if (!isLiveScrubbing() || isTranscode) return;
+          const shownT = (metadata && Number.isFinite(metadata.mediaTime))
+            ? metadata.mediaTime
+            : (v.currentTime || 0);
+          lastPresentedScrubTime = shownT;
+          if (isHoldSeeking) {
+            pendingSeekTarget = shownT;
+            updateCustomBar();
+          }
+          renderSubtitleCue(isDraggingSeek && pendingSeekTarget !== null ? pendingSeekTarget : shownT);
+          flushPendingNativeScrub();
+        });
+      }
+
+      v.currentTime = seekVal;
+      renderSubtitleCue(isHoldSeeking ? lastPresentedScrubTime : clamped);
+
+      if (hasRVFC && !v.seeking && scrubFramePresenting && scrubFallbackTimer === null) {
+        scrubFallbackTimer = setTimeout(() => {
+          scrubFallbackTimer = null;
+          if (!isLiveScrubbing() || isTranscode) return;
+          if (scrubRvfcId !== null && typeof v.cancelVideoFrameCallback === 'function') {
+            try { v.cancelVideoFrameCallback(scrubRvfcId); } catch (_) {}
+            scrubRvfcId = null;
+          }
+          scrubFramePresenting = false;
+          lastPresentedScrubTime = v.currentTime || lastPresentedScrubTime;
+          if (isHoldSeeking) {
+            pendingSeekTarget = lastPresentedScrubTime;
+            updateCustomBar();
+          }
+          flushPendingNativeScrub();
+        }, 28);
+      }
+
+      scrubStallTimer = setTimeout(() => {
+        scrubStallTimer = null;
+        if (!isLiveScrubbing() || isTranscode) return;
+        scrubFramePresenting = false;
+        if (!v.seeking) {
+          lastPresentedScrubTime = v.currentTime || lastPresentedScrubTime;
+          if (isHoldSeeking) {
+            pendingSeekTarget = lastPresentedScrubTime;
+            updateCustomBar();
+          }
+          flushPendingNativeScrub();
+        }
+      }, 450);
+    };
+
+    const requestNativeScrub = (time, opts = {}) => {
+      const { fastDrag = false, forceExact = false } = opts;
+      scrubTargetTime = time;
+      scrubPendingFastDrag = fastDrag;
+      if (forceExact) scrubNeedsExactRefine = true;
+      else if (fastDrag) scrubNeedsExactRefine = false;
+      if (isDraggingSeek) renderSubtitleCue(time);
+
+      if (!v.seeking && !scrubFramePresenting && scrubRafId === null && scrubPostPaintTimer === null) {
+        scrubPending = false;
+        scrubNeedsExactRefine = false;
+        applyNativeScrubSeek(time, { fastDrag, forceExact });
+      } else {
+        scrubPending = true;
+      }
+    };
+
+    const onNativeScrubSeeked = () => {
+      if (scrubStallTimer !== null) {
+        clearTimeout(scrubStallTimer);
+        scrubStallTimer = null;
+      }
+      if (hasRVFC) {
+        if (!scrubFramePresenting) {
+          lastPresentedScrubTime = v.currentTime || lastPresentedScrubTime;
+          if (isHoldSeeking) {
+            pendingSeekTarget = lastPresentedScrubTime;
+            updateCustomBar();
+          }
+          renderSubtitleCue(isDraggingSeek && pendingSeekTarget !== null ? pendingSeekTarget : lastPresentedScrubTime);
+          flushPendingNativeScrub();
+        } else if (scrubFallbackTimer === null) {
+          // If this seek landed on the exact same video frame, rVFC won't fire again.
+          scrubFallbackTimer = setTimeout(() => {
+            scrubFallbackTimer = null;
+            if (!isLiveScrubbing() || isTranscode) return;
+            if (scrubRvfcId !== null && typeof v.cancelVideoFrameCallback === 'function') {
+              try { v.cancelVideoFrameCallback(scrubRvfcId); } catch (_) {}
+              scrubRvfcId = null;
+            }
+            scrubFramePresenting = false;
+            lastPresentedScrubTime = v.currentTime || lastPresentedScrubTime;
+            if (isHoldSeeking) {
+              pendingSeekTarget = lastPresentedScrubTime;
+              updateCustomBar();
+            }
+            renderSubtitleCue(isDraggingSeek && pendingSeekTarget !== null ? pendingSeekTarget : lastPresentedScrubTime);
+            flushPendingNativeScrub();
+          }, 28);
+        }
+        return;
+      }
+
+      // Fallback when requestVideoFrameCallback is unavailable
+      if (scrubRafId === null && scrubPostPaintTimer === null) {
+        scrubRafId = requestAnimationFrame(() => {
+          scrubRafId = null;
+          scrubPostPaintTimer = setTimeout(() => {
+            scrubPostPaintTimer = null;
+            if (!isLiveScrubbing() || isTranscode) return;
+            lastPresentedScrubTime = v.currentTime || lastPresentedScrubTime;
+            if (isHoldSeeking) {
+              pendingSeekTarget = lastPresentedScrubTime;
+              updateCustomBar();
+            }
+            renderSubtitleCue(isDraggingSeek && pendingSeekTarget !== null ? pendingSeekTarget : lastPresentedScrubTime);
+            flushPendingNativeScrub();
+          }, 0);
+        });
+      }
+    };
+
+    const finishTimelineDrag = (finalTime) => {
+      if (!isDraggingSeek) return;
+      isDraggingSeek = false;
+      seekWrap.classList.remove('dragging');
+      cancelNativeScrubWait();
+      scrubPending = false;
+      scrubPendingFastDrag = false;
+      scrubNeedsExactRefine = false;
+      scrubTargetTime = null;
+      dragVelocity = 0;
+
+      const dur = getDuration();
+      const clamped = Math.max(0, dur > 0 ? Math.min(dur, finalTime) : finalTime);
+      const shouldResume = dragWasPlaying && !(dur > 0.2 && clamped >= dur - 0.05);
+      dragWasPlaying = false;
+
+      if (CONFIG.isAudio) {
+        seekTo(clamped, 0);
+        showUi();
+        return;
+      }
+
+      if (isTranscode) {
+        abortTranscodeScrubFetch();
+        pendingSeekTarget = clamped;
+        updateCustomBar();
+        loadTranscodeStream(clamped, activeAudioIdx, shouldResume);
+        showUi();
+        return;
+      }
+
+      clearTimeout(nativeSeekTimer);
+      nativeSeekTimer = null;
+      pendingSeekTarget = null;
+      pendingSeekOrigin = null;
+      pendingSeekDir = 0;
+
+      if (Math.abs((v.currentTime || 0) - clamped) >= 0.001) {
+        v.currentTime = clamped;
+      }
+      renderSubtitleCue(clamped);
+
+      if (shouldResume) {
+        if (isUsingAltAudio()) {
+          loadAltAudio(activeAudioIdx, clamped, true);
+        } else {
+          v.play().catch(() => {});
+        }
+      } else if (isUsingAltAudio()) {
+        audioDirty = true;
+      }
+      updateCustomBar();
+      saveState();
+      showUi();
+    };
+
+    // --- Press-and-hold Arrow/J/L accelerating scrub (2x >> -> 4x >>, max 4x) ---
+    let holdKey = null;
+    let holdDir = 0;
+    let holdShift = false;
+    let holdArmTimer = null;
+    let holdRafId = null;
+    let holdActivatedAt = 0;
+    let holdLastFrameAt = 0;
+    let holdCurrentTime = 0;
+    let holdCurrentMult = 2;
+
+    const holdSeekOsdLabel = (dir, mult) => (dir > 0 ? `${mult}x >>` : `<< ${mult}x`);
+
+    const clearHoldTimers = () => {
+      if (holdArmTimer !== null) {
+        clearTimeout(holdArmTimer);
+        holdArmTimer = null;
+      }
+      if (holdRafId !== null) {
+        cancelAnimationFrame(holdRafId);
+        holdRafId = null;
+      }
+    };
+
+    const tickHoldSeek = (now) => {
+      if (!isHoldSeeking) return;
+      const dt = Math.min(0.1, Math.max(0, (now - holdLastFrameAt) / 1000));
+      holdLastFrameAt = now;
+
+      const heldMs = now - holdActivatedAt;
+      const mult = heldMs >= 1500 ? 4 : 2;
+      if (mult !== holdCurrentMult) {
+        holdCurrentMult = mult;
+        osd.textContent = holdSeekOsdLabel(holdDir, mult);
+        osd.style.opacity = '1';
+        clearTimeout(osdTimer);
+      }
+
+      const dur = getDuration();
+      const baseRate = 60; // 2x = 2 min/s (120s/s), 4x = 4 min/s (240s/s)
+      const step = holdDir * baseRate * mult * dt;
+      let nextTime = Math.max(0, Math.min(dur > 0 ? dur : Infinity, holdCurrentTime + step));
+
+      // Keep the target tightly coupled to the last frame actually painted on screen
+      // so the decoder is never chased by an unseen future timestamp.
+      if (!CONFIG.isAudio) {
+        const maxLead = Math.max(15, baseRate * mult * 0.25);
+        if (holdDir > 0 && nextTime > lastPresentedScrubTime + maxLead) {
+          nextTime = Math.min(dur > 0 ? dur : Infinity, lastPresentedScrubTime + maxLead);
+        } else if (holdDir < 0 && nextTime < lastPresentedScrubTime - maxLead) {
+          nextTime = Math.max(0, lastPresentedScrubTime - maxLead);
+        }
+      }
+      holdCurrentTime = nextTime;
+
+      if (CONFIG.isAudio) {
+        lastPresentedScrubTime = holdCurrentTime;
+        pendingSeekTarget = holdCurrentTime;
+        updateCustomBar();
+      } else {
+        pendingSeekTarget = lastPresentedScrubTime;
+        updateCustomBar();
+        if (isTranscode) {
+          fetchTranscodeScrubFrame(holdCurrentTime, true);
+        } else {
+          requestNativeScrub(holdCurrentTime);
+        }
+      }
+
+      holdRafId = requestAnimationFrame(tickHoldSeek);
+    };
+
+    const startHoldSeek = () => {
+      if (isHoldSeeking || !isAVMode() || getDuration() <= 0) return;
+      clearHoldTimers();
+      if (resumeBannerOpen) dismissResumeBanner();
+
+      clearTimeout(seekAccumTimer);
+      seekAccumTimer = null;
+      seekAccumDelta = 0;
+      cancelTapSeekWait();
+      tapPendingTarget = null;
+      clearTimeout(nativeSeekTimer);
+      nativeSeekTimer = null;
+      clearTimeout(transcodeSeekTimer);
+      clearTimeout(seekTimer);
+      cancelNativeScrubWait();
+
+      isHoldSeeking = true;
+      holdWasPlaying = !v.paused || isSyncingAudio || transcodeLoadingPlay;
+      if (isTranscode) {
+        streamLoadGen++;
+        transcodeLoadingPlay = false;
+      }
+      const startPos = isTranscode
+        ? (pendingSeekTarget !== null ? pendingSeekTarget : getCurrentTime())
+        : (v.currentTime || 0);
+      lastPresentedScrubTime = startPos;
+      holdCurrentTime = startPos;
+      pendingSeekTarget = startPos;
+      holdActivatedAt = performance.now();
+      holdLastFrameAt = holdActivatedAt;
+      holdCurrentMult = 2;
+      scrubPending = false;
+      lastScrubApplied = -1;
+      seekWrap.classList.add('scrubbing');
+
+      if (!CONFIG.isAudio) {
+        if (!v.paused) v.pause();
+        if (isUsingAltAudio()) {
+          audioLoadGen++;
+          isSyncingAudio = false;
+          altAudio.pause();
+          audioDirty = true;
+          wasPlayingBeforeSeek = false;
+        }
+      }
+
+      showUi();
+      osd.textContent = holdSeekOsdLabel(holdDir, 2);
+      osd.style.opacity = '1';
+      clearTimeout(osdTimer);
+      updateCustomBar();
+      holdRafId = requestAnimationFrame(tickHoldSeek);
+    };
+
+    const armHoldSeek = (code, dir, shift) => {
+      if (holdKey !== null && holdKey !== code) {
+        stopHoldSeek(true);
+      }
+      clearHoldTimers();
+      holdKey = code;
+      holdDir = dir;
+      holdShift = shift;
+      holdArmTimer = setTimeout(() => {
+        holdArmTimer = null;
+        if (holdKey === code && !isHoldSeeking && !isDraggingSeek) {
+          startHoldSeek();
+        }
+      }, 320);
+    };
+
+    const stopHoldSeek = (commit = true) => {
+      clearHoldTimers();
+      holdKey = null;
+      if (!isHoldSeeking) return;
+      isHoldSeeking = false;
+      seekWrap.classList.remove('scrubbing');
+      cancelNativeScrubWait();
+      scrubPending = false;
+      scrubTargetTime = null;
+
+      clearTimeout(osdTimer);
+      osdTimer = setTimeout(() => { osd.style.opacity = '0'; }, 450);
+
+      if (!commit) {
+        holdWasPlaying = false;
+        return;
+      }
+
+      // Stop on the EXACT frame currently displayed on screen (zero jump ahead or back)
+      const dur = getDuration();
+      const rawStop = CONFIG.isAudio ? holdCurrentTime : lastPresentedScrubTime;
+      const clamped = Math.max(0, dur > 0 ? Math.min(dur, rawStop) : rawStop);
+      const shouldResume = holdWasPlaying && !(dur > 0.2 && clamped >= dur - 0.05);
+      holdWasPlaying = false;
+
+      if (CONFIG.isAudio) {
+        seekTo(clamped, 0);
+        showUi();
+        return;
+      }
+
+      if (isTranscode) {
+        abortTranscodeScrubFetch();
+        pendingSeekTarget = clamped;
+        updateCustomBar();
+        loadTranscodeStream(clamped, activeAudioIdx, shouldResume);
+        showUi();
+        return;
+      }
+
+      clearTimeout(nativeSeekTimer);
+      nativeSeekTimer = null;
+      pendingSeekTarget = null;
+      pendingSeekOrigin = null;
+      pendingSeekDir = 0;
+
+      if (Math.abs((v.currentTime || 0) - clamped) >= 0.001) {
+        v.currentTime = clamped;
+      }
+      renderSubtitleCue(clamped);
+
+      if (shouldResume) {
+        if (isUsingAltAudio()) {
+          loadAltAudio(activeAudioIdx, clamped, true);
+        } else {
+          v.play().catch(() => {});
+        }
+      } else if (isUsingAltAudio()) {
+        audioDirty = true;
+      }
+      updateCustomBar();
+      saveState();
+      showUi();
+    };
+
     const calcSeekTime = (clientX) => {
       const rect = seekWrap.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-      return { ratio, time: ratio * getDuration() };
+      return { ratio, time: ratio * getDuration(), width: rect.width };
     };
 
     const updateSeekTip = (clientX) => {
-      const { ratio, time } = calcSeekTime(clientX);
-      seekTip.style.left = (ratio * 100) + '%';
+      const { ratio, time, width } = calcSeekTime(clientX);
       seekTip.textContent = fmtTime(time);
+      const half = (seekTip.offsetWidth || 40) / 2;
+      const px = Math.max(half, Math.min(Math.max(half, width - half), ratio * width));
+      seekTip.style.left = px + 'px';
     };
 
     seekWrap.addEventListener('mousemove', (e) => {
@@ -1529,33 +2517,114 @@
     });
 
     seekWrap.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !isAVMode() || getDuration() <= 0) return;
       e.preventDefault();
+      if (isHoldSeeking || holdKey !== null) stopHoldSeek(false);
+      if (resumeBannerOpen) dismissResumeBanner();
+      cancelTapSeekWait();
+      tapPendingTarget = null;
       clearTimeout(nativeSeekTimer);
       nativeSeekTimer = null;
       clearTimeout(transcodeSeekTimer);
+      clearTimeout(seekTimer);
+      cancelNativeScrubWait();
+
       isDraggingSeek = true;
+      dragWasPlaying = !v.paused || isSyncingAudio || transcodeLoadingPlay;
+      if (isTranscode) {
+        streamLoadGen++;
+        transcodeLoadingPlay = false;
+      }
+      scrubPending = false;
+      scrubPendingFastDrag = false;
+      scrubNeedsExactRefine = false;
+      lastScrubApplied = -1;
+      dragVelocity = 0;
       seekWrap.classList.add('dragging');
+
       const { time } = calcSeekTime(e.clientX);
+      dragLastMoveAt = performance.now();
+      dragLastMoveTime = time;
       pendingSeekTarget = time;
       updateSeekTip(e.clientX);
+
+      if (!CONFIG.isAudio) {
+        if (!v.paused) v.pause();
+        if (isUsingAltAudio()) {
+          audioLoadGen++;
+          isSyncingAudio = false;
+          altAudio.pause();
+          audioDirty = true;
+          wasPlayingBeforeSeek = false;
+        }
+        if (isTranscode) {
+          fetchTranscodeScrubFrame(time, true);
+          clearTimeout(scrubRefineTimer);
+          scrubRefineTimer = setTimeout(() => {
+            scrubRefineTimer = null;
+            if (!isDraggingSeek || pendingSeekTarget === null) return;
+            fetchTranscodeScrubFrame(pendingSeekTarget, false);
+          }, 70);
+        } else {
+          requestNativeScrub(time, { forceExact: true });
+        }
+      }
       updateCustomBar();
     });
 
     window.addEventListener('mousemove', (e) => {
       if (!isDraggingSeek) return;
       const { time } = calcSeekTime(e.clientX);
+      const now = performance.now();
+      if (dragLastMoveAt > 0) {
+        const dtSec = Math.max(0.004, (now - dragLastMoveAt) / 1000);
+        const instVel = Math.abs(time - dragLastMoveTime) / dtSec;
+        dragVelocity = dragVelocity * 0.4 + instVel * 0.6;
+      }
+      dragLastMoveAt = now;
+      dragLastMoveTime = time;
+
       pendingSeekTarget = time;
       updateSeekTip(e.clientX);
       updateCustomBar();
+
+      if (!CONFIG.isAudio) {
+        const fastThreshold = videoAvgGopSec > 0 ? Math.max(3.0, videoAvgGopSec * 1.1) : 6.0;
+        const fastDrag = dragVelocity > fastThreshold;
+        if (isTranscode) {
+          fetchTranscodeScrubFrame(time, fastDrag);
+        } else {
+          requestNativeScrub(time, { fastDrag });
+        }
+
+        // Refine to the exact frame as soon as the mouse slows down or pauses (~55ms)
+        clearTimeout(scrubRefineTimer);
+        scrubRefineTimer = setTimeout(() => {
+          scrubRefineTimer = null;
+          if (!isDraggingSeek || pendingSeekTarget === null) return;
+          dragVelocity = 0;
+          if (isTranscode) {
+            fetchTranscodeScrubFrame(pendingSeekTarget, false);
+          } else {
+            requestNativeScrub(pendingSeekTarget, { forceExact: true });
+          }
+        }, 55);
+      }
     });
 
     window.addEventListener('mouseup', (e) => {
       if (!isDraggingSeek) return;
-      isDraggingSeek = false;
-      seekWrap.classList.remove('dragging');
       const { time } = calcSeekTime(e.clientX);
-      seekTo(time, 0);
-      showUi();
+      finishTimelineDrag(time);
+    });
+
+    window.addEventListener('blur', () => {
+      if (isDraggingSeek) {
+        finishTimelineDrag(pendingSeekTarget !== null ? pendingSeekTarget : getCurrentTime());
+      }
+      if (isHoldSeeking || holdKey !== null) {
+        stopHoldSeek(true);
+      }
     });
 
     playBtn.addEventListener('click', togglePlayPause);
@@ -1687,7 +2756,7 @@
       return cues;
     };
 
-    const renderSubtitleCue = () => {
+    const renderSubtitleCue = (overrideTime = null) => {
       if (activeSubId === null || activeSubCues.length === 0) {
         if (lastRenderedCueHtml !== '') {
           lastRenderedCueHtml = '';
@@ -1695,7 +2764,7 @@
         }
         return;
       }
-      const t = v.currentTime || 0;
+      const t = (overrideTime !== null && Number.isFinite(overrideTime)) ? overrideTime : (v.currentTime || 0);
       // Reset cursor on backwards seek or large jump
       if (t < activeSubLastT - 0.1 || activeSubCursor >= activeSubCues.length) {
         activeSubCursor = 0;
@@ -2005,25 +3074,124 @@
     let imgPanOrigY = 0;
     let imgLoadGen = 0;
     let imgClickTimer = null;
+    const SLIDE_CROSSFADE_MS = 550;
+    let crossfadeTimer = null;
+    let crossfadeRaf = null;
+    let crossfadeActive = false;
     const imagePreloadCache = new Map(); // url -> HTMLImageElement (bounded LRU)
 
     const clearImagePreloadCache = () => {
       imagePreloadCache.clear();
     };
 
-    const applyImageTransform = () => {
+    const clearCrossfadeTimer = () => {
+      if (crossfadeTimer !== null) {
+        clearTimeout(crossfadeTimer);
+        crossfadeTimer = null;
+      }
+      if (crossfadeRaf !== null) {
+        cancelAnimationFrame(crossfadeRaf);
+        crossfadeRaf = null;
+      }
+    };
+
+    const finishCrossfadeImmediately = () => {
+      if (!crossfadeActive && crossfadeTimer === null) return;
+      clearCrossfadeTimer();
+      crossfadeActive = false;
+      imgView.classList.remove('crossfading-in', 'crossfading-out');
+      imgView.classList.add('no-transition');
+      imgView.style.opacity = imgView.getAttribute('src') ? '1' : '0';
+      imgView.style.zIndex = '2';
+
+      imgViewPrev.classList.remove('crossfading-in', 'crossfading-out', 'dragging');
+      imgViewPrev.classList.add('no-transition');
+      imgViewPrev.style.opacity = '0';
+      imgViewPrev.style.zIndex = '1';
+      imgViewPrev.removeAttribute('src');
+
+      void imgView.offsetWidth;
+      imgView.classList.remove('no-transition');
+      imgViewPrev.classList.remove('no-transition');
+    };
+
+    const clearImageLayers = () => {
+      clearCrossfadeTimer();
+      crossfadeActive = false;
+      [imgLayerA, imgLayerB].forEach((el) => {
+        el.classList.remove('crossfading-in', 'crossfading-out', 'dragging');
+        el.classList.add('no-transition');
+        el.style.opacity = '0';
+        el.style.zIndex = '1';
+        el.style.transform = 'translate(0px, 0px) scale(1) rotate(0deg)';
+        el.removeAttribute('src');
+      });
+      imgView = imgLayerA;
+      imgViewPrev = imgLayerB;
+      imgView.style.zIndex = '2';
+      void imgLayerA.offsetWidth;
+      imgLayerA.classList.remove('no-transition');
+      imgLayerB.classList.remove('no-transition');
+    };
+
+    const getNormalizedRot = () => ((imgRot % 360) + 360) % 360;
+
+    const updateImageTransformUI = () => {
+      imgZoomLabel.textContent = Math.round(imgZoom * 100) + '%';
+      imgZoomResetBtn.classList.toggle('active', imgZoom !== 1 || getNormalizedRot() !== 0);
+      imageStage.classList.toggle('can-pan', imgZoom > 1.01);
+    };
+
+    const clampImagePan = () => {
       if (imgZoom <= 1.001) {
         imgZoom = 1;
         imgPanX = 0;
         imgPanY = 0;
+        return;
       }
+      const stageW = imageStage.clientWidth || window.innerWidth;
+      const stageH = imageStage.clientHeight || window.innerHeight;
+      const baseW = imgView.offsetWidth || 0;
+      const baseH = imgView.offsetHeight || 0;
+      if (baseW <= 0 || baseH <= 0) return;
+
+      const swapped = (getNormalizedRot() % 180) !== 0;
+      const dispW = (swapped ? baseH : baseW) * imgZoom;
+      const dispH = (swapped ? baseW : baseH) * imgZoom;
+      const maxPanX = Math.max(0, (dispW - stageW) / 2);
+      const maxPanY = Math.max(0, (dispH - stageH) / 2);
+      imgPanX = Math.max(-maxPanX, Math.min(maxPanX, imgPanX));
+      imgPanY = Math.max(-maxPanY, Math.min(maxPanY, imgPanY));
+    };
+
+    const applyImageTransform = () => {
+      clampImagePan();
       imgView.style.transform = `translate(${imgPanX}px, ${imgPanY}px) scale(${imgZoom}) rotate(${imgRot}deg)`;
-      imgZoomLabel.textContent = Math.round(imgZoom * 100) + '%';
-      imgZoomResetBtn.classList.toggle('active', imgZoom !== 1 || imgRot !== 0);
-      imageStage.classList.toggle('can-pan', imgZoom > 1.01);
+      updateImageTransformUI();
+    };
+
+    const resetImageTransformImmediate = () => {
+      imgZoom = 1;
+      imgRot = 0;
+      imgPanX = 0;
+      imgPanY = 0;
+      imgView.classList.add('no-transition');
+      imgView.style.transform = 'translate(0px, 0px) scale(1) rotate(0deg)';
+      void imgView.offsetWidth;
+      imgView.classList.remove('no-transition');
+      updateImageTransformUI();
     };
 
     const resetImageTransform = (announce = false) => {
+      finishCrossfadeImmediately();
+      const shortestRot = (((imgRot % 360) + 540) % 360) - 180;
+      if (shortestRot !== imgRot) {
+        imgRot = shortestRot;
+        imgView.classList.add('no-transition');
+        imgView.style.transform = `translate(${imgPanX}px, ${imgPanY}px) scale(${imgZoom}) rotate(${imgRot}deg)`;
+        void imgView.offsetWidth;
+        imgView.classList.remove('no-transition');
+      }
       imgZoom = 1;
       imgRot = 0;
       imgPanX = 0;
@@ -2032,17 +3200,40 @@
       if (announce) show('100%');
     };
 
-    const zoomImage = (factor) => {
-      const next = Math.max(0.25, Math.min(8, +(imgZoom * factor).toFixed(3)));
-      imgZoom = Math.abs(next - 1) < 0.04 ? 1 : next;
+    const zoomImage = (factor, anchor = null) => {
+      finishCrossfadeImmediately();
+      const oldZoom = imgZoom;
+      const rawNext = Math.max(1, Math.min(8, +(oldZoom * factor).toFixed(3)));
+      const newZoom = Math.abs(rawNext - 1) < 0.04 ? 1 : rawNext;
+
+      if (newZoom <= 1.001) {
+        imgZoom = 1;
+        imgPanX = 0;
+        imgPanY = 0;
+      } else if (newZoom !== oldZoom) {
+        const scaleRatio = newZoom / oldZoom;
+        if (anchor && Number.isFinite(anchor.clientX) && Number.isFinite(anchor.clientY)) {
+          const rect = imageStage.getBoundingClientRect();
+          const mx = anchor.clientX - (rect.left + rect.width / 2);
+          const my = anchor.clientY - (rect.top + rect.height / 2);
+          imgPanX = mx - (mx - imgPanX) * scaleRatio;
+          imgPanY = my - (my - imgPanY) * scaleRatio;
+        } else {
+          imgPanX *= scaleRatio;
+          imgPanY *= scaleRatio;
+        }
+        imgZoom = newZoom;
+      }
+
       applyImageTransform();
       show(Math.round(imgZoom * 100) + '%');
     };
 
     const rotateImage = (deg) => {
-      imgRot = (imgRot + deg + 360) % 360;
+      finishCrossfadeImmediately();
+      imgRot += deg;
       applyImageTransform();
-      show(`Rotação: ${imgRot}°`);
+      show(`Rotação: ${getNormalizedRot()}°`);
     };
 
     const clearSlideshowTimers = () => {
@@ -2109,13 +3300,13 @@
         if (!slideshowPlaying || !isImageMode() || gen !== imgLoadGen) return;
         if (currentImageIdx + 1 >= imageList.length) {
           if (slideshowLoop) {
-            showImageAt(0, false);
+            showImageAt(0, false, { crossfade: true });
           } else {
             stopSlideshow(false);
             show('Fim da apresentação', 1800);
           }
         } else {
-          showImageAt(currentImageIdx + 1, false);
+          showImageAt(currentImageIdx + 1, false, { crossfade: true });
         }
       }, slideshowIntervalSec * 1000);
     };
@@ -2176,20 +3367,23 @@
       });
     };
 
-    const showImageAt = (idx, announce = false) => {
+    const showImageAt = (idx, announce = false, options = {}) => {
       if (!imageList.length) return;
       const total = imageList.length;
       const targetIdx = ((idx % total) + total) % total;
       currentImageIdx = targetIdx;
       const item = imageList[targetIdx];
       const gen = ++imgLoadGen;
+      const wantCrossfade = !!(options && options.crossfade)
+        && !!imgView.getAttribute('src')
+        && imgView.complete
+        && imgView.naturalWidth > 0;
 
       clearSlideshowTimers();
-      imgZoom = 1;
-      imgRot = 0;
-      imgPanX = 0;
-      imgPanY = 0;
-      applyImageTransform();
+      if (!wantCrossfade) {
+        finishCrossfadeImmediately();
+        resetImageTransformImmediate();
+      }
 
       document.title = total > 1 ? `${item.name} (${targetIdx + 1}/${total})` : item.name;
       updateImageBarUI();
@@ -2197,12 +3391,100 @@
       const url = `${item.url}?_=${mediaSeq}`;
       const finishDisplay = (ok) => {
         if (gen !== imgLoadGen) return;
-        if (ok) {
-          imgView.src = url;
-          imgView.classList.remove('fading');
-        } else {
+        if (!ok) {
           show(`Erro ao carregar ${item.name}`, 2000);
+          preloadAdjacentImages(targetIdx);
+          if (slideshowPlaying) {
+            startSlideCountdown(gen);
+          }
+          return;
         }
+
+        if (wantCrossfade) {
+          finishCrossfadeImmediately();
+          const outgoing = imgView;
+          const incoming = imgViewPrev;
+
+          incoming.classList.remove('crossfading-in', 'crossfading-out', 'dragging');
+          incoming.classList.add('no-transition');
+          incoming.style.opacity = '0';
+          incoming.style.zIndex = '2';
+          incoming.style.transform = 'translate(0px, 0px) scale(1) rotate(0deg)';
+          incoming.src = url;
+
+          const startCrossfade = () => {
+            if (gen !== imgLoadGen) return;
+
+            imgView = incoming;
+            imgViewPrev = outgoing;
+            imgZoom = 1;
+            imgRot = 0;
+            imgPanX = 0;
+            imgPanY = 0;
+            updateImageTransformUI();
+            crossfadeActive = true;
+
+            outgoing.classList.remove('crossfading-in', 'crossfading-out', 'dragging');
+            outgoing.classList.add('no-transition');
+            outgoing.style.zIndex = '1';
+            outgoing.style.opacity = '1';
+
+            void incoming.offsetWidth;
+            clearCrossfadeTimer();
+            crossfadeRaf = requestAnimationFrame(() => {
+              crossfadeRaf = null;
+              if (gen !== imgLoadGen || !crossfadeActive) return;
+              incoming.classList.remove('no-transition');
+              outgoing.classList.remove('no-transition');
+              incoming.classList.add('crossfading-in');
+              outgoing.classList.add('crossfading-out');
+              incoming.style.opacity = '1';
+              outgoing.style.opacity = '0';
+            });
+
+            crossfadeTimer = setTimeout(() => {
+              crossfadeTimer = null;
+              crossfadeActive = false;
+              if (imgViewPrev === outgoing) {
+                outgoing.classList.remove('crossfading-out', 'crossfading-in');
+                outgoing.classList.add('no-transition');
+                outgoing.style.opacity = '0';
+                outgoing.style.zIndex = '1';
+                outgoing.removeAttribute('src');
+                void outgoing.offsetWidth;
+                outgoing.classList.remove('no-transition');
+              }
+              if (imgView === incoming) {
+                incoming.classList.remove('crossfading-in', 'crossfading-out');
+              }
+            }, SLIDE_CROSSFADE_MS + 80);
+
+            preloadAdjacentImages(targetIdx);
+            if (slideshowPlaying) {
+              startSlideCountdown(gen);
+            }
+          };
+
+          if (typeof incoming.decode === 'function') {
+            incoming.decode().then(startCrossfade, startCrossfade);
+          } else if (incoming.complete) {
+            startCrossfade();
+          } else {
+            incoming.addEventListener('load', startCrossfade, { once: true });
+            incoming.addEventListener('error', startCrossfade, { once: true });
+          }
+          return;
+        }
+
+        finishCrossfadeImmediately();
+        imgView.classList.remove('crossfading-in', 'crossfading-out');
+        imgView.classList.add('no-transition');
+        imgView.style.zIndex = '2';
+        imgView.style.opacity = '1';
+        imgView.src = url;
+        void imgView.offsetWidth;
+        imgView.classList.remove('no-transition');
+
         preloadAdjacentImages(targetIdx);
         if (slideshowPlaying) {
           startSlideCountdown(gen);
@@ -2328,8 +3610,20 @@
     imageStage.addEventListener('wheel', (e) => {
       if (!isImageMode()) return;
       e.preventDefault();
-      zoomImage(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+      zoomImage(e.deltaY < 0 ? 1.15 : 1 / 1.15, { clientX: e.clientX, clientY: e.clientY });
     }, { passive: false });
+
+    window.addEventListener('resize', () => {
+      if (isImageMode() && imgZoom > 1.001) {
+        applyImageTransform();
+      }
+      if (isAudioOnlyMode()) {
+        resizeAudioViz();
+        if (audioVizRaf === null) {
+          audioVizRaf = requestAnimationFrame(renderAudioVizFrame);
+        }
+      }
+    });
 
     imageStage.addEventListener('mousedown', (e) => {
       if (!isImageMode() || e.button !== 0 || imgZoom <= 1.01) return;
@@ -2340,6 +3634,7 @@
       imgPanStartY = e.clientY;
       imgPanOrigX = imgPanX;
       imgPanOrigY = imgPanY;
+      finishCrossfadeImmediately();
       imageStage.classList.add('panning');
       imgView.classList.add('dragging');
     });
@@ -2358,7 +3653,8 @@
       if (!imgPanning) return;
       imgPanning = false;
       imageStage.classList.remove('panning');
-      imgView.classList.remove('dragging');
+      imgLayerA.classList.remove('dragging');
+      imgLayerB.classList.remove('dragging');
     });
 
     imageStage.addEventListener('click', () => {
@@ -2686,10 +3982,28 @@
         togglePlayPause();
       } else if (e.key === 'ArrowRight' || key === 'l') {
         consumeKey(e);
-        seekBy(e.shiftKey ? 30 : 5, e.repeat);
+        if (e.repeat) {
+          if (holdKey === e.code) {
+            holdShift = e.shiftKey;
+            if (!isHoldSeeking && !isDraggingSeek) startHoldSeek();
+          }
+        } else {
+          if (isHoldSeeking) stopHoldSeek(true);
+          seekBy(e.shiftKey ? 30 : 5, false);
+          armHoldSeek(e.code, 1, e.shiftKey);
+        }
       } else if (e.key === 'ArrowLeft' || key === 'j') {
         consumeKey(e);
-        seekBy(-(e.shiftKey ? 30 : 5), e.repeat);
+        if (e.repeat) {
+          if (holdKey === e.code) {
+            holdShift = e.shiftKey;
+            if (!isHoldSeeking && !isDraggingSeek) startHoldSeek();
+          }
+        } else {
+          if (isHoldSeeking) stopHoldSeek(true);
+          seekBy(-(e.shiftKey ? 30 : 5), false);
+          armHoldSeek(e.code, -1, e.shiftKey);
+        }
       } else if (e.key === 'ArrowUp') {
         consumeKey(e);
         v.volume = Math.min(1, +(v.volume + 0.05).toFixed(2));
@@ -2739,6 +4053,11 @@
     window.addEventListener('keyup', (e) => {
       if (fileChooserOpen) {
         consumeKey(e);
+        return;
+      }
+      if (holdKey !== null && e.code === holdKey) {
+        consumeKey(e);
+        stopHoldSeek(true);
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -2889,10 +4208,24 @@
 
       // Clean up any previous playback or image/slideshow state
       stopAltAudio();
+      stopHoldSeek(false);
+      hideScrubPreview();
+      cancelNativeScrubWait();
+      cancelTapSeekWait();
+      tapPendingTarget = null;
+      isDraggingSeek = false;
+      dragWasPlaying = false;
+      dragVelocity = 0;
+      scrubPending = false;
+      scrubPendingFastDrag = false;
+      scrubNeedsExactRefine = false;
+      scrubTargetTime = null;
+      seekWrap.classList.remove('dragging', 'scrubbing');
       clearSlideshowTimers();
       slideshowPlaying = false;
       imgLoadGen++;
       streamLoadGen++;
+      transcodeLoadingPlay = false;
       clearTimeout(transcodeSeekTimer);
       clearTimeout(nativeSeekTimer);
       nativeSeekTimer = null;
@@ -2908,6 +4241,7 @@
       pendingSeekOrigin = null;
       pendingSeekDir = 0;
       videoKeyframes = Array.isArray(cfg.keyframes) ? cfg.keyframes : [];
+      videoAvgGopSec = computeAvgGopSec(videoKeyframes);
       streamOffset = 0;
       endedSaved = false;
       stateReady = false;
@@ -2940,14 +4274,19 @@
       imgNextSide.classList.remove('visible');
       document.body.classList.remove('ui-hidden', 'hide-cursor');
 
+      clearImageLayers();
       if (!isImageMode()) {
         imageList = [];
-        imgView.removeAttribute('src');
       }
 
       document.title = cfg.title || 'Chrome Player';
-      audioTitleEl.textContent = cfg.title || '';
-      audioTitleEl.style.display = (isAVMode() && cfg.isAudio) ? 'flex' : 'none';
+      const showAudioStage = isAVMode() && !!cfg.isAudio;
+      audioStage.style.display = showAudioStage ? 'flex' : 'none';
+      if (showAudioStage) {
+        startAudioViz();
+      } else {
+        stopAudioViz(true);
+      }
 
       if (!hasMedia) {
         v.pause();

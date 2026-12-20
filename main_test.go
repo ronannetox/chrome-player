@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFullEndToEnd(t *testing.T) {
@@ -731,4 +733,157 @@ func TestImagesGifAndSlideshow(t *testing.T) {
 	if _, err := app.OpenFolder(emptyDir); err == nil {
 		t.Fatalf("expected error for folder without images")
 	}
+}
+
+func TestScrubFrameEndpoint(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	tmp := t.TempDir()
+	videoPath := filepath.Join(tmp, "scrub.mp4")
+	cmd := exec.Command("ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc=duration=2:size=320x180:rate=25",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", videoPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("failed to generate test video: %v\n%s", err, out)
+	}
+
+	workRoot := filepath.Join(tmp, "work")
+	_ = os.MkdirAll(workRoot, 0o755)
+	store := NewStateStore(filepath.Join(tmp, "cfg"))
+	app := NewAppContext(workRoot, store, false)
+	app.MarkInitDone()
+	ts := httptest.NewServer(makeHandler(app))
+	defer ts.Close()
+	defer app.Cleanup()
+
+	app.OpenFile(videoPath, nil)
+
+	// Fetch frame at t=0.5s
+	resp, err := http.Get(ts.URL + "/frame?t=0.50")
+	if err != nil {
+		t.Fatalf("GET /frame failed: %v", err)
+	}
+	jpeg1, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("unexpected /frame response: status=%d ct=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	if len(jpeg1) < 2 || jpeg1[0] != 0xff || jpeg1[1] != 0xd8 {
+		t.Fatalf("expected valid JPEG SOI header, got %d bytes", len(jpeg1))
+	}
+	if ft := resp.Header.Get("X-Frame-Time"); ft == "" {
+		t.Fatalf("expected X-Frame-Time header on /frame response")
+	}
+
+	// Second request for the same bucket should hit cache and return identical bytes
+	resp2, err := http.Get(ts.URL + "/frame?t=0.51")
+	if err != nil {
+		t.Fatalf("cached GET /frame failed: %v", err)
+	}
+	jpeg2, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK || !bytes.Equal(jpeg1, jpeg2) {
+		t.Fatalf("expected cached /frame bytes to match")
+	}
+
+	// Fast keyframe mode (?fast=1) should also return a valid JPEG and X-Frame-Time
+	respFast, err := http.Get(ts.URL + "/frame?t=1.20&fast=1")
+	if err != nil {
+		t.Fatalf("GET /frame?fast=1 failed: %v", err)
+	}
+	jpegFast, _ := io.ReadAll(respFast.Body)
+	respFast.Body.Close()
+	if respFast.StatusCode != http.StatusOK || len(jpegFast) < 2 || jpegFast[0] != 0xff || jpegFast[1] != 0xd8 {
+		t.Fatalf("unexpected /frame?fast=1 response: status=%d len=%d", respFast.StatusCode, len(jpegFast))
+	}
+	if ft := respFast.Header.Get("X-Frame-Time"); ft == "" {
+		t.Fatalf("expected X-Frame-Time header on /frame?fast=1 response")
+	}
+
+	// Audio-only file should return 404 on /frame
+	audioPath := filepath.Join(tmp, "tone.mp3")
+	cmdA := exec.Command("ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1", audioPath,
+	)
+	if out, err := cmdA.CombinedOutput(); err != nil {
+		t.Fatalf("failed to generate test audio: %v\n%s", err, out)
+	}
+	app.OpenFile(audioPath, nil)
+	respA, err := http.Get(ts.URL + "/frame?t=0.25")
+	if err != nil {
+		t.Fatalf("GET /frame for audio failed: %v", err)
+	}
+	respA.Body.Close()
+	if respA.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for audio-only /frame, got %d", respA.StatusCode)
+	}
+}
+
+func TestNativeCGOScrubber4KVAAPI(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	tmp := t.TempDir()
+	mkvPath := filepath.Join(tmp, "uhd10.mkv")
+	cmd := exec.Command("ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc=duration=4:size=3840x2160:rate=24",
+		"-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast", "-g", "24",
+		mkvPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("failed to generate 4K 10-bit HEVC test video: %v\n%s", err, out)
+	}
+
+	vaapiDev := findVaapiDevice()
+	sc := newNativeScrubber(mkvPath, 0, vaapiDev, maxScrubPreviewWidth)
+	if sc == nil {
+		t.Fatalf("newNativeScrubber returned nil")
+	}
+	defer sc.Close()
+
+	// Warm-up first frame (initializes VAAPI filter graph + mjpeg_vaapi encoder)
+	tWarm := time.Now()
+	jpg0, pts0, err := sc.ExtractFrame(0.0, true)
+	if err != nil {
+		t.Fatalf("warm-up fast frame failed: %v", err)
+	}
+	t.Logf("4K 10-bit warm-up frame (vaapi=%q): %v, size=%dB, pts=%.3fs", vaapiDev, time.Since(tWarm), len(jpg0), pts0)
+
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(jpg0))
+	if err != nil {
+		t.Fatalf("failed to decode JPEG header: %v", err)
+	}
+	if cfg.Width != 1920 || cfg.Height != 1080 {
+		t.Fatalf("expected crisp 1920x1080 preview JPEG, got %dx%d", cfg.Width, cfg.Height)
+	}
+
+	// Benchmark 5 fast keyframe seeks across the 4K file (forward + backward)
+	fastTargets := []float64{1.2, 2.3, 3.4, 2.1, 0.8}
+	tFast := time.Now()
+	for _, ts := range fastTargets {
+		jpg, pts, err := sc.ExtractFrame(ts, true)
+		if err != nil || len(jpg) < 1000 {
+			t.Fatalf("fast frame at %.2fs failed: err=%v len=%d", ts, err, len(jpg))
+		}
+		if pts < 0 || pts > 4.5 {
+			t.Fatalf("unexpected pts=%.3f for target=%.2f", pts, ts)
+		}
+	}
+	t.Logf("4K 10-bit fast keyframe avg: %v / frame", time.Since(tFast)/time.Duration(len(fastTargets)))
+
+	// Benchmark sequential exact forward frames (reusing open decoder within same GOP!)
+	exactTargets := []float64{1.10, 1.25, 1.40, 1.55, 1.70}
+	tExact := time.Now()
+	for _, ts := range exactTargets {
+		jpg, pts, err := sc.ExtractFrame(ts, false)
+		if err != nil || len(jpg) < 1000 {
+			t.Fatalf("exact frame at %.2fs failed: err=%v len=%d", ts, err, len(jpg))
+		}
+		if pts < ts-0.1 || pts > ts+0.2 {
+			t.Fatalf("expected exact pts near %.2f, got %.3f", ts, pts)
+		}
+	}
+	t.Logf("4K 10-bit sequential exact avg: %v / frame", time.Since(tExact)/time.Duration(len(exactTargets)))
 }
